@@ -1,9 +1,10 @@
 -- | A native popover, NSPopover: a view of any kind (a web view, say) shown over a window with an
 -- | arrow pointing at a rectangle in one of its views, in Liquid Glass on macOS 26. It closes on
--- | Esc or a click anywhere else, as macOS's own popovers do (the emoji picker's, Calendar's), and
--- | the window it points into gets the keyboard back then.
+-- | Esc or a click elsewhere in the window it points into, as macOS's own popovers do (Calendar's),
+-- | and that window gets the keyboard back then. For a moment after it shows it stays, whatever
+-- | AppKit thinks: the click that opened it is no click elsewhere.
 -- |
--- |     popover <- newPopover { content: card, whenClosed: log "closed" }
+-- |     popover <- newPopover { content: card, whenClosed: \how -> log ("closed " <> show how) }
 -- |     showPopover popover { anchor: page, at: { x: 120, y: 340, width: 16, height: 18 }, size: { width: 352, height: 200 }, edge: Below }
 -- |     movePopover popover { x: 120, y: 290, width: 16, height: 18 }
 -- |     resizePopover popover { width: 352, height: 260 }
@@ -17,6 +18,7 @@ module AppKit.Popover
   , Rect
   , Size
   , Edge(..)
+  , Closed(..)
   , newPopover
   , showPopover
   , movePopover
@@ -53,15 +55,25 @@ data Edge = Below | Above
 
 derive instance Eq Edge
 
--- | A popover showing the view, not shown yet. It closes on its own (Esc, a click elsewhere) or by
--- | `closePopover`, and then calls `whenClosed`.
-newPopover :: { content :: ViewAddress, whenClosed :: Effect Unit } -> Effect Popover
-newPopover { content, whenClosed } = newPopoverImpl (un ViewAddress content) whenClosed
+-- | How the popover closed: by `closePopover`, or on its own (Esc, a click elsewhere).
+data Closed = Asked | OnItsOwn
 
-foreign import newPopoverImpl :: Int -> Effect Unit -> Effect Popover
+derive instance Eq Closed
+
+instance Show Closed where
+  show = case _ of
+    Asked -> "Asked"
+    OnItsOwn -> "OnItsOwn"
+
+-- | A popover showing the view, not shown yet. It closes on its own (Esc, a click elsewhere) or by
+-- | `closePopover`, and then calls `whenClosed` with how.
+newPopover :: { content :: ViewAddress, whenClosed :: Closed -> Effect Unit } -> Effect Popover
+newPopover { content, whenClosed } = newPopoverImpl (un ViewAddress content) (\asked -> whenClosed (if asked then Asked else OnItsOwn))
+
+foreign import newPopoverImpl :: Int -> (Boolean -> Effect Unit) -> Effect Popover
 
 -- | Shows the popover that big, its arrow at the rectangle in the anchor view, and gives it the
--- | keyboard. Shown already, it moves there.
+-- | keyboard on the main thread's next turn, once it is up. Shown already, it moves there.
 showPopover :: Popover -> { anchor :: ViewAddress, at :: Rect, size :: Size, edge :: Edge } -> Effect Unit
 showPopover popover { anchor, at, size, edge } = showPopoverImpl popover (un ViewAddress anchor) at.x at.y at.width at.height size.width size.height (edge == Below)
 

@@ -1,7 +1,9 @@
 package ffi
 
 import (
+	"log"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -17,7 +19,11 @@ type popover struct {
 	// anchor is the view the popover points into while it is shown; it gets the keyboard back
 	// once the popover closed.
 	anchor     objc.ID
-	whenClosed func()
+	whenClosed func(bool)
+	// shownAt is when it was last shown; AppKit asking to close it right after that is ignored.
+	shownAt time.Time
+	// asked is set while closePopover closes it, so a close is told apart from Esc or a click elsewhere.
+	asked bool
 	// owner is the Objective-C object that is the popover's delegate.
 	owner objc.ID
 }
@@ -29,8 +35,14 @@ type rect struct {
 	Size   size
 }
 
-// NSPopoverBehaviorTransient: closes on Esc and on a click anywhere else.
-const behaviorTransient = 1
+// NSPopoverBehaviorSemitransient: closes on Esc and on a click elsewhere in the window it points
+// into (or in its other views). Transient would also close it whenever another window becomes key,
+// which a web view moved in from another window can cause right as it shows.
+const behaviorSemitransient = 2
+
+// settling is how long after it shows the popover ignores AppKit asking to close it: the click that
+// opened it, or the keyboard moving into it, are not a click elsewhere.
+const settling = 400 * time.Millisecond
 
 // NSRectEdge.
 const (
@@ -40,7 +52,7 @@ const (
 
 // NewPopoverImpl puts the view into a view controller's view, which takes the popover's size, and
 // the controller into a popover that closes on its own.
-func NewPopoverImpl(content int, whenClosed func()) Popover {
+func NewPopoverImpl(content int, whenClosed func(bool)) Popover {
 	made := &popover{content: objc.ID(uintptr(content)), whenClosed: whenClosed}
 	onMainThread(func() {
 		send(made.content, "retain")
@@ -54,7 +66,7 @@ func NewPopoverImpl(content int, whenClosed func()) Popover {
 		send(controller, "setView:", holder)
 		made.native = send(send(class("NSPopover"), "alloc"), "init")
 		send(made.native, "setContentViewController:", controller)
-		send(made.native, "setBehavior:", behaviorTransient)
+		send(made.native, "setBehavior:", behaviorSemitransient)
 		send(made.native, "setAnimates:", true)
 		made.owner = send(send(popoverOwnerClass(), "new"), "retain")
 		popovers.Store(made.owner, made)
@@ -71,9 +83,15 @@ func ShowPopoverImpl(shown Popover, anchor int, x int, y int, width int, height 
 		shown.anchor = view
 		send(shown.native, "setContentSize:", size{Width: float64(contentWidth), Height: float64(contentHeight)})
 		at := inView(view, x, y, width, height)
+		shown.shownAt = time.Now()
 		send(shown.native, "showRelativeToRect:ofView:preferredEdge:", at, view, edgeOf(view, below))
-		window := send(shown.content, "window")
-		if window != 0 {
+	})
+	// The keyboard moves in on the next turn of the main thread, once the popover's window is up.
+	laterOnMainThread(func() {
+		if !objc.Send[bool](shown.native, sel("isShown")) {
+			return
+		}
+		if window := send(shown.content, "window"); window != 0 {
 			send(window, "makeKeyWindow")
 			send(window, "makeFirstResponder:", shown.content)
 		}
@@ -98,6 +116,7 @@ func ResizePopoverImpl(shown Popover, width int, height int) {
 func ClosePopoverImpl(shown Popover) {
 	onMainThread(func() {
 		if objc.Send[bool](shown.native, sel("isShown")) {
+			shown.asked = true
 			send(shown.native, "performClose:", objc.ID(0))
 		}
 	})
@@ -166,6 +185,21 @@ var ownerClass objc.ID
 func popoverOwnerClass() objc.ID {
 	registerOwner.Do(func() {
 		ownerClass = registerClass("PureScriptAppKitPopoverOwner", "NSObject",
+			method{"popoverShouldClose:", func(self objc.ID, _ objc.SEL, _ objc.ID) bool {
+				found, ok := popovers.Load(self)
+				if !ok {
+					return true
+				}
+				closing := found.(Popover)
+				if closing.asked {
+					return true
+				}
+				if since := time.Since(closing.shownAt); since < settling {
+					log.Printf("AppKit.Popover: AppKit asked to close the popover %v after it showed; it stays", since.Round(time.Millisecond))
+					return false
+				}
+				return true
+			}},
 			method{"popoverDidClose:", func(self objc.ID, _ objc.SEL, _ objc.ID) {
 				found, ok := popovers.Load(self)
 				if !ok {
@@ -178,7 +212,9 @@ func popoverOwnerClass() objc.ID {
 						send(window, "makeFirstResponder:", closed.anchor)
 					}
 				}
-				go eventloop.Turn(closed.whenClosed)
+				asked := closed.asked
+				closed.asked = false
+				go eventloop.Turn(func() { closed.whenClosed(asked) })
 			}},
 		)
 	})
@@ -219,6 +255,22 @@ func onMainThread(call func()) {
 	eventloop.Unlocked(func() {
 		number := send(send(class("NSNumber"), "alloc"), "initWithInteger:", key)
 		send(runner, "performSelectorOnMainThread:withObject:waitUntilDone:", sel("run:"), number, true)
+		send(number, "release")
+	})
+}
+
+// laterOnMainThread runs the call on the main thread on a later turn of its run loop, without
+// waiting for it.
+func laterOnMainThread(call func()) {
+	onMainThread(func() {}) // the runner is there
+	pendingLock.Lock()
+	nextPending++
+	key := nextPending
+	pending[key] = call
+	pendingLock.Unlock()
+	eventloop.Unlocked(func() {
+		number := send(send(class("NSNumber"), "alloc"), "initWithInteger:", key)
+		send(runner, "performSelectorOnMainThread:withObject:waitUntilDone:", sel("run:"), number, false)
 		send(number, "release")
 	})
 }
