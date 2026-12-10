@@ -5,6 +5,7 @@ package:
     - arrays
     - effect
     - foldable-traversable
+    - go-os
     - maybe
     - newtype
     - prelude
@@ -17,3 +18,12 @@ package:
 workspace:
   packageSet:
     url: https://raw.githubusercontent.com/rowtype-yoga/purescript-go-package-sets/go-0.1.18-20261201/packages.json
+  extraPackages:
+    go-os:
+      git: https://github.com/i-am-the-slime/purescript-go.git
+      ref: 14c2061ab0f8ce5a8a4a95b42b44694d50190bbc
+      subdir: packages/go-os
+    go-io:
+      git: https://github.com/i-am-the-slime/purescript-go.git
+      ref: 14c2061ab0f8ce5a8a4a95b42b44694d50190bbc
+      subdir: packages/go-io
