@@ -9,6 +9,13 @@
 -- |     movePopover popover { x: 120, y: 290, width: 16, height: 18 }
 -- |     resizePopover popover { width: 352, height: 260 }
 -- |
+-- | A popover of native views is as high as they are, laid out by Auto Layout at its width, and
+-- | fits them again when they changed:
+-- |
+-- |     popover <- newFittedPopover { content: column, focus: Just field, width: 352, whenClosed: \_ -> pure unit }
+-- |     showFittedPopover popover { anchor: page, at: { x: 120, y: 340, width: 16, height: 18 }, edge: Below }
+-- |     refitPopover popover
+-- |
 -- | Every call runs on the main thread, as AppKit wants, from wherever it is made; `whenClosed`
 -- | runs holding the lock Aff fibers share, as a fiber's step would. Views are found by their
 -- | address in memory: `webViewIn` finds a window's web view, such as a Wails window's.
@@ -20,6 +27,9 @@ module AppKit.Popover
   , Edge(..)
   , Closed(..)
   , newPopover
+  , newFittedPopover
+  , showFittedPopover
+  , refitPopover
   , showPopover
   , movePopover
   , resizePopover
@@ -30,7 +40,7 @@ module AppKit.Popover
 import Prelude
 
 import AppKit.Toolbar (WindowAddress(..))
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), maybe)
 import Data.Newtype (class Newtype, un)
 import Effect (Effect)
 
@@ -71,6 +81,28 @@ newPopover :: { content :: ViewAddress, whenClosed :: Closed -> Effect Unit } ->
 newPopover { content, whenClosed } = newPopoverImpl (un ViewAddress content) (\asked -> whenClosed (if asked then Asked else OnItsOwn))
 
 foreign import newPopoverImpl :: Int -> (Boolean -> Effect Unit) -> Effect Popover
+
+-- | A popover showing the view, laid out by Auto Layout at that width and as high as it needs,
+-- | not shown yet; once it shows, `focus` (else the view) gets the keyboard. It closes as
+-- | `newPopover`'s does.
+newFittedPopover :: { content :: ViewAddress, focus :: Maybe ViewAddress, width :: Int, whenClosed :: Closed -> Effect Unit } -> Effect Popover
+newFittedPopover { content, focus, width, whenClosed } =
+  newFittedPopoverImpl (un ViewAddress content) (maybe 0 (un ViewAddress) focus) width (\asked -> whenClosed (if asked then Asked else OnItsOwn))
+
+foreign import newFittedPopoverImpl :: Int -> Int -> Int -> (Boolean -> Effect Unit) -> Effect Popover
+
+-- | Shows a fitted popover as high as its view, its arrow at the rectangle in the anchor view.
+showFittedPopover :: Popover -> { anchor :: ViewAddress, at :: Rect, edge :: Edge } -> Effect Unit
+showFittedPopover popover { anchor, at, edge } = showFittedPopoverImpl popover (un ViewAddress anchor) at.x at.y at.width at.height (edge == Below)
+
+foreign import showFittedPopoverImpl :: Popover -> Int -> Int -> Int -> Int -> Int -> Boolean -> Effect Unit
+
+-- | A fitted popover is as high as its view again, after the view changed: animated, as macOS's
+-- | popovers grow.
+refitPopover :: Popover -> Effect Unit
+refitPopover = refitPopoverImpl
+
+foreign import refitPopoverImpl :: Popover -> Effect Unit
 
 -- | Shows the popover that big, its arrow at the rectangle in the anchor view, and gives it the
 -- | keyboard on the main thread's next turn, once it is up. Shown already, it moves there.

@@ -2,6 +2,7 @@ package ffi
 
 import (
 	"log"
+	"math"
 	"sync"
 	"time"
 
@@ -26,6 +27,13 @@ type popover struct {
 	asked bool
 	// owner is the Objective-C object that is the popover's delegate.
 	owner objc.ID
+	// fitted is set for a popover as high as its content, laid out by Auto Layout at width; its
+	// holder is the view controller's view, the content pinned to its edges.
+	fitted bool
+	width  float64
+	holder objc.ID
+	// focus is the view that gets the keyboard once the popover shows: its content, unless given.
+	focus objc.ID
 }
 
 type point struct{ X, Y float64 }
@@ -75,6 +83,59 @@ func NewPopoverImpl(content int, whenClosed func(bool)) Popover {
 	return made
 }
 
+// NewFittedPopoverImpl puts the view, laid out by Auto Layout, into a view controller's view at
+// the width, pinned to its edges, and the controller into a popover that closes on its own.
+func NewFittedPopoverImpl(content int, focus int, width int, whenClosed func(bool)) Popover {
+	made := &popover{content: objc.ID(uintptr(content)), focus: objc.ID(uintptr(focus)), whenClosed: whenClosed, fitted: true, width: float64(width)}
+	onMainThread(func() {
+		send(made.content, "retain")
+		made.holder = send(send(class("NSView"), "alloc"), "initWithFrame:", rect{Size: size{Width: made.width, Height: 100}})
+		send(made.content, "removeFromSuperview")
+		send(made.content, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(made.holder, "addSubview:", made.content)
+		for _, edge := range []string{"topAnchor", "bottomAnchor", "leadingAnchor", "trailingAnchor"} {
+			send(send(send(made.content, edge), "constraintEqualToAnchor:", send(made.holder, edge)), "setActive:", true)
+		}
+		send(send(send(made.content, "widthAnchor"), "constraintEqualToConstant:", made.width), "setActive:", true)
+		controller := send(send(class("NSViewController"), "alloc"), "init")
+		send(controller, "setView:", made.holder)
+		made.native = send(send(class("NSPopover"), "alloc"), "init")
+		send(made.native, "setContentViewController:", controller)
+		send(made.native, "setBehavior:", behaviorSemitransient)
+		send(made.native, "setAnimates:", true)
+		made.owner = send(send(popoverOwnerClass(), "new"), "retain")
+		popovers.Store(made.owner, made)
+		send(made.native, "setDelegate:", made.owner)
+	})
+	return made
+}
+
+// fittingSize is how big a fitted popover's content needs it to be: its width, and as high as the
+// content is laid out at that width.
+func (shown *popover) fittingSize() size {
+	send(shown.holder, "layoutSubtreeIfNeeded")
+	needs := objc.Send[size](shown.holder, sel("fittingSize"))
+	return size{Width: shown.width, Height: math.Ceil(needs.Height)}
+}
+
+// ShowFittedPopoverImpl shows a fitted popover as high as its content.
+func ShowFittedPopoverImpl(shown Popover, anchor int, x int, y int, width int, height int, below bool) {
+	needs := size{}
+	onMainThread(func() {
+		needs = shown.fittingSize()
+	})
+	ShowPopoverImpl(shown, anchor, x, y, width, height, int(needs.Width), int(needs.Height), below)
+}
+
+// RefitPopoverImpl fits a fitted popover to its content again, animated while it is shown.
+func RefitPopoverImpl(shown Popover) {
+	onMainThread(func() {
+		if shown.fitted {
+			send(shown.native, "setContentSize:", shown.fittingSize())
+		}
+	})
+}
+
 // ShowPopoverImpl sizes the popover and shows it at the rectangle; the view in it gets the
 // keyboard, as a popover's field does in macOS's own.
 func ShowPopoverImpl(shown Popover, anchor int, x int, y int, width int, height int, contentWidth int, contentHeight int, below bool) {
@@ -91,9 +152,17 @@ func ShowPopoverImpl(shown Popover, anchor int, x int, y int, width int, height 
 		if !objc.Send[bool](shown.native, sel("isShown")) {
 			return
 		}
-		if window := send(shown.content, "window"); window != 0 {
+		focus := shown.content
+		if shown.focus != 0 {
+			focus = shown.focus
+		}
+		// A scroll view's keys go to what it scrolls (a message field's text).
+		if objc.Send[bool](focus, sel("isKindOfClass:"), class("NSScrollView")) {
+			focus = send(focus, "documentView")
+		}
+		if window := send(focus, "window"); window != 0 {
 			send(window, "makeKeyWindow")
-			send(window, "makeFirstResponder:", shown.content)
+			send(window, "makeFirstResponder:", focus)
 		}
 	})
 }

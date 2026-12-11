@@ -34,6 +34,31 @@ func NewSymbolButtonImpl(symbol string, label string, toolTip string, clicked fu
 	return int(uintptr(made))
 }
 
+// NewDisclosureButtonImpl is a borderless button with the title after a chevron, right while
+// folded and down while unfolded, all in the secondary label colour and the small system font.
+func NewDisclosureButtonImpl(title string, unfolded bool, clicked func()) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		target := send(send(buttonTargetClass(), "new"), "retain")
+		buttons.Store(target, clicked)
+		chevron := "chevron.right"
+		if unfolded {
+			chevron = "chevron.down"
+		}
+		made = send(class("NSButton"), "buttonWithTitle:image:target:action:", str(title), symbolImage(chevron, ""), target, sel("clicked:"))
+		send(made, "setBordered:", false)
+		send(made, "setImagePosition:", uint(7)) // NSImageLeading
+		send(made, "setAlignment:", 0)           // NSTextAlignmentLeft, also when it is made wider
+		send(made, "setImageScaling:", uint(0))  // NSImageScaleProportionallyDown
+		small := objc.Send[float64](class("NSFont"), sel("smallSystemFontSize"))
+		send(made, "setFont:", send(class("NSFont"), "systemFontOfSize:", small))
+		send(made, "setContentTintColor:", send(class("NSColor"), "secondaryLabelColor"))
+		send(made, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(made, "retain")
+	})
+	return int(uintptr(made))
+}
+
 func buttonTargetClass() objc.ID {
 	registerTarget.Do(func() {
 		targetClass = registerClass("PureScriptAppKitButtonTarget", "NSObject",

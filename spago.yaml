@@ -1,6 +1,6 @@
 package:
   name: appkit
-  description: macOS AppKit for PureScript compiled to Go with Iris, through purego and the Objective-C runtime; a native toolbar, sidebar (split view and source-list outline), popover and buttons for any NSWindow
+  description: macOS AppKit for PureScript compiled to Go with Iris, through purego and the Objective-C runtime; a native toolbar, sidebar (split view and source-list outline), popover, buttons, form controls, stacks and text for any NSWindow
   dependencies:
     - arrays
     - effect

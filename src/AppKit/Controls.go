@@ -47,6 +47,8 @@ func NewSegmentedControlImpl(labels []string, toolTips []string, chosen int, whe
 		}
 		made = send(class("NSSegmentedControl"), "segmentedControlWithLabels:trackingMode:target:action:",
 			array(names...), uint(0), controlTarget(), sel("acted:")) // NSSegmentSwitchTrackingSelectOne
+		// Kept until it is in a view: the main thread's autorelease pool may drain before that.
+		send(made, "retain")
 		for index := range labels {
 			if index < len(toolTips) && toolTips[index] != "" {
 				send(made, "setToolTip:forSegment:", str(toolTips[index]), index)
@@ -67,7 +69,7 @@ func NewSegmentedControlImpl(labels []string, toolTips []string, chosen int, whe
 func NewTextFieldImpl(text string, placeholder string, whenEntered func(string)) int {
 	made := objc.ID(0)
 	onMainThread(func() {
-		made = send(class("NSTextField"), "textFieldWithString:", str(text))
+		made = send(send(class("NSTextField"), "textFieldWithString:", str(text)), "retain")
 		send(made, "setPlaceholderString:", str(placeholder))
 		send(send(made, "cell"), "setSendsActionOnEndEditing:", true)
 		send(send(made, "cell"), "setScrollable:", true)
@@ -86,13 +88,13 @@ func NewLabelImpl(text string, secondary bool) int {
 	made := objc.ID(0)
 	onMainThread(func() {
 		if secondary {
-			made = send(class("NSTextField"), "wrappingLabelWithString:", str(text))
+			made = send(send(class("NSTextField"), "wrappingLabelWithString:", str(text)), "retain")
 			size := objc.Send[float64](class("NSFont"), sel("smallSystemFontSize"))
 			send(made, "setFont:", send(class("NSFont"), "systemFontOfSize:", size))
 			send(made, "setTextColor:", send(class("NSColor"), "secondaryLabelColor"))
 			send(made, "setPreferredMaxLayoutWidth:", widest+80)
 		} else {
-			made = send(class("NSTextField"), "labelWithString:", str(text))
+			made = send(send(class("NSTextField"), "labelWithString:", str(text)), "retain")
 		}
 		send(made, "setSelectable:", true)
 	})
@@ -130,7 +132,7 @@ func NewFormGridImpl(kinds []int, labels []string, views []int) int {
 			gapBefore = append(gapBefore, gap)
 			gap = false
 		}
-		made = send(class("NSGridView"), "gridViewWithViews:", array(rows...))
+		made = send(send(class("NSGridView"), "gridViewWithViews:", array(rows...)), "retain")
 		send(made, "setRowSpacing:", 8.0)
 		send(made, "setColumnSpacing:", 8.0)
 		send(made, "setRowAlignment:", 2) // NSGridRowAlignmentFirstBaseline
