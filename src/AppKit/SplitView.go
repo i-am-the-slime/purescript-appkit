@@ -52,10 +52,13 @@ const (
 
 // SplitWindowImpl puts the window's content view, as it is, into the split view's content pane and
 // the sidebar beside it, with the buttons in a bar along the sidebar's bottom. The window keeps
-// its frame; AppKit remembers the sidebar's width and whether it is collapsed under the name.
-func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, minimumWidth int, maximumWidth int) SplitView {
+// its frame. AppKit remembers the sidebar's width and whether it is collapsed under the name; the
+// first time, with nothing remembered, the sidebar starts at its initial width.
+func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, minimumWidth int, initialWidth int, maximumWidth int) SplitView {
 	made := &splitView{window: objc.ID(uintptr(window))}
 	onMainThread(func() {
+		// Asked first: laying the split out below writes a width under the name already.
+		widthRemembered := remembered(autosave)
 		frame := objc.Send[rect](made.window, sel("frame"))
 		content := send(made.window, "contentView")
 		send(content, "retain")
@@ -69,9 +72,12 @@ func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, mi
 		send(contentController, "setView:", content)
 
 		sidebarController := send(send(class("NSViewController"), "alloc"), "init")
-		send(sidebarController, "setView:", sidebarWith(objc.ID(uintptr(sidebar)), buttons, bounds.Size.Height))
+		send(sidebarController, "setView:", sidebarWith(objc.ID(uintptr(sidebar)), buttons, float64(initialWidth), bounds.Size.Height))
 
 		made.controller = send(send(class("NSSplitViewController"), "alloc"), "init")
+		// The split view is named before the controller has a view or any items, so the width
+		// AppKit remembered is the one it lays the sidebar out with from the start.
+		send(made.controller, "setSplitView:", splitViewNamed(autosave, bounds))
 		sidebarItem := send(class("NSSplitViewItem"), "sidebarWithViewController:", sidebarController)
 		send(sidebarItem, "setMinimumThickness:", float64(minimumWidth))
 		send(sidebarItem, "setMaximumThickness:", float64(maximumWidth))
@@ -79,20 +85,40 @@ func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, mi
 		contentItem := send(class("NSSplitViewItem"), "splitViewItemWithViewController:", contentController)
 		send(made.controller, "addSplitViewItem:", sidebarItem)
 		send(made.controller, "addSplitViewItem:", contentItem)
-		splitter := send(made.controller, "splitView")
-		send(splitter, "setAutosaveName:", str(autosave))
 		send(send(made.controller, "view"), "setFrame:", bounds)
 
 		send(made.window, "setContentViewController:", made.controller)
 		send(made.window, "setFrame:display:", frame, true)
+		if !widthRemembered {
+			splitter := send(made.controller, "splitView")
+			send(splitter, "layoutSubtreeIfNeeded")
+			send(splitter, "setPosition:ofDividerAtIndex:", float64(initialWidth), 0)
+		}
 		send(made.controller, "retain")
 	})
 	return made
 }
 
+func splitViewNamed(autosave string, bounds rect) objc.ID {
+	splitter := send(send(class("NSSplitView"), "alloc"), "initWithFrame:", bounds)
+	send(splitter, "setVertical:", true)
+	send(splitter, "setDividerStyle:", 2) // NSSplitViewDividerStyleThin
+	send(splitter, "setIdentifier:", str(autosave))
+	send(splitter, "setAutosaveName:", str(autosave))
+	return splitter
+}
+
+// remembered says whether AppKit has a width for the split view under the name, from a start before.
+func remembered(autosave string) bool {
+	if autosave == "" {
+		return false
+	}
+	defaults := send(class("NSUserDefaults"), "standardUserDefaults")
+	return send(defaults, "objectForKey:", str("NSSplitView Subview Frames "+autosave)) != 0
+}
+
 // sidebarWith is the sidebar's view: what it shows above, the buttons in a bar below.
-func sidebarWith(shown objc.ID, buttons []int, height float64) objc.ID {
-	width := 240.0
+func sidebarWith(shown objc.ID, buttons []int, width float64, height float64) objc.ID {
 	holder := send(send(class("NSView"), "alloc"), "initWithFrame:", rect{Size: size{Width: width, Height: height}})
 	bar := 0.0
 	if len(buttons) > 0 {

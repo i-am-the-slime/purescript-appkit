@@ -4,13 +4,14 @@
 -- | toolbar's sidebar button (`AppKit.Toolbar.SidebarToggle`), by `toggleSidebar`, or by a
 -- | shortcut; AppKit remembers its width and whether it was collapsed.
 -- |
--- |     split <- splitWindow window { sidebar: outlineScrollView outline, bottomBar: [ plus ], autosaveName: AutosaveName "documents", width: { minimum: 180, maximum: 400 } }
+-- |     split <- splitWindow window { sidebar: outlineScrollView outline, bottomBar: [ plus ], autosaveName: AutosaveName "documents", width: { minimum: 200, initial: 240, maximum: 400 } }
 -- |     toggleSidebarOnCommandKey split (Key "\\")
 -- |
 -- | Every call runs on the main thread, as AppKit wants, from wherever it is made.
 module AppKit.SplitView
   ( SplitView
   , Key(..)
+  , SidebarWidth
   , splitWindow
   , toggleSidebar
   , toggleSidebarOnCommandKey
@@ -27,6 +28,9 @@ import Effect (Effect)
 -- | A window's NSSplitViewController.
 foreign import data SplitView :: Type
 
+-- | How wide the sidebar may be and starts out, in points.
+type SidebarWidth = { minimum :: Int, initial :: Int, maximum :: Int }
+
 -- | A key, by the character it types without modifiers: `\`.
 newtype Key = Key String
 
@@ -37,15 +41,16 @@ derive newtype instance Show Key
 -- | Makes the window's content the split view's content pane, as it is, and puts the sidebar
 -- | beside it, the buttons in a bar along its bottom (`AppKit.Button`). The window keeps its
 -- | frame. Its width and whether it was collapsed are remembered under the name: the next
--- | start shows it as it was left.
+-- | start shows it as it was left; the first start shows it at its initial width (kept between
+-- | the minimum and the maximum), which Mark can drag between the two.
 splitWindow
   :: WindowAddress
-  -> { sidebar :: ViewAddress, bottomBar :: Array ViewAddress, autosaveName :: AutosaveName, width :: { minimum :: Int, maximum :: Int } }
+  -> { sidebar :: ViewAddress, bottomBar :: Array ViewAddress, autosaveName :: AutosaveName, width :: SidebarWidth }
   -> Effect SplitView
 splitWindow window { sidebar, bottomBar, autosaveName, width } =
-  splitWindowImpl (un WindowAddress window) (un ViewAddress sidebar) (bottomBar <#> un ViewAddress) (un AutosaveName autosaveName) width.minimum width.maximum
+  splitWindowImpl (un WindowAddress window) (un ViewAddress sidebar) (bottomBar <#> un ViewAddress) (un AutosaveName autosaveName) width.minimum (clamp width.minimum width.maximum width.initial) width.maximum
 
-foreign import splitWindowImpl :: Int -> Int -> Array Int -> String -> Int -> Int -> Effect SplitView
+foreign import splitWindowImpl :: Int -> Int -> Array Int -> String -> Int -> Int -> Int -> Effect SplitView
 
 -- | Collapses the sidebar, or brings it back, animated.
 toggleSidebar :: SplitView -> Effect Unit

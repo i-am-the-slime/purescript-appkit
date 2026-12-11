@@ -58,8 +58,6 @@ type rect struct {
 const (
 	widthSizable  = 2
 	heightSizable = 16
-	minYMargin    = 8
-	maxYMargin    = 32
 )
 
 // NewOutlineImpl makes the outline in source-list style, as Finder's and Notes' sidebars are, with
@@ -71,12 +69,17 @@ func NewOutlineImpl(autosave string, labels []string, chosen func(string), comma
 		outlines.Store(made.owner, made)
 		frame := rect{Size: size{Width: 240, Height: 400}}
 		made.view = send(send(class("NSOutlineView"), "alloc"), "initWithFrame:", frame)
+		// The one column is as wide as the outline, now and whenever the sidebar's width changes:
+		// a new column is 100 points wide, and an outline only hands a column the change of its
+		// own width, never the difference it started with, so the titles would end at 100.
 		column := send(send(class("NSTableColumn"), "alloc"), "initWithIdentifier:", str("title"))
 		send(column, "setResizingMask:", uint(1)) // NSTableColumnAutoresizingMask
+		send(column, "setWidth:", frame.Size.Width)
 		send(made.view, "addTableColumn:", column)
 		send(made.view, "setOutlineTableColumn:", column)
 		send(made.view, "setHeaderView:", objc.ID(0))
-		send(made.view, "setColumnAutoresizingStyle:", uint(1)) // NSTableViewUniformColumnAutoresizingStyle
+		send(made.view, "setColumnAutoresizingStyle:", uint(5)) // NSTableViewFirstColumnOnlyAutoresizingStyle
+		send(made.view, "setAutoresizingMask:", uint(widthSizable))
 		if responds(made.view, "setStyle:") {
 			send(made.view, "setStyle:", 4) // NSTableViewStyleSourceList
 		} else {
@@ -96,6 +99,7 @@ func NewOutlineImpl(autosave string, labels []string, chosen func(string), comma
 		send(made.scroll, "setAutohidesScrollers:", true)
 		send(made.scroll, "setDrawsBackground:", false)
 		send(made.scroll, "setAutoresizingMask:", uint(widthSizable|heightSizable))
+		send(made.view, "sizeLastColumnToFit")
 		send(made.scroll, "retain")
 	})
 	return made
@@ -146,6 +150,8 @@ func ShowRowsImpl(shown Outline, ids []string, parents []string, titles []string
 		selected := shown.selectedId()
 		shown.selectingInCode = true
 		send(shown.view, "reloadData")
+		// In a window by now: the column fills what the sidebar gives the outline.
+		send(shown.view, "sizeLastColumnToFit")
 		if !shown.restored {
 			// The rows Mark left expanded last time come back once the rows are there.
 			shown.restored = true
@@ -429,29 +435,57 @@ func (shown Outline) childrenOf(item objc.ID) []*row {
 const cellIdentifier = "purescript-appkit.outline.cell"
 
 // cellFor is the row's cell, one AppKit had made before when it can: its symbol and its title,
-// which is a label until it is edited.
+// which is a label until it is edited. The title reaches from the symbol to the cell's right edge
+// by constraints, so it gets the column's whole width less the row's indent, and is cut with …
+// only where that ends; the cell is as wide as AppKit makes it, whatever the sidebar's width.
 func (shown Outline) cellFor(view objc.ID, found *row) objc.ID {
 	cell := send(view, "makeViewWithIdentifier:owner:", str(cellIdentifier), shown.owner)
 	if cell == 0 {
-		cell = send(send(send(class("NSTableCellView"), "alloc"), "initWithFrame:", rect{Size: size{Width: 200, Height: 24}}), "autorelease")
-		send(cell, "setIdentifier:", str(cellIdentifier))
-		image := send(send(send(class("NSImageView"), "alloc"), "initWithFrame:", rect{Origin: point{X: 2, Y: 4}, Size: size{Width: 16, Height: 16}}), "autorelease")
-		send(image, "setAutoresizingMask:", uint(minYMargin|maxYMargin))
-		field := send(class("NSTextField"), "labelWithString:", str(""))
-		send(field, "setFrame:", rect{Origin: point{X: 24, Y: 4}, Size: size{Width: 172, Height: 16}})
-		send(field, "setAutoresizingMask:", uint(widthSizable|minYMargin|maxYMargin))
-		send(field, "setLineBreakMode:", uint(4)) // NSLineBreakByTruncatingTail
-		send(field, "setDelegate:", shown.owner)
-		send(cell, "addSubview:", image)
-		send(cell, "addSubview:", field)
-		send(cell, "setImageView:", image)
-		send(cell, "setTextField:", field)
+		cell = newCell(shown.owner)
 	}
 	field := send(cell, "textField")
 	send(field, "setEditable:", false)
 	send(field, "setStringValue:", str(found.title))
 	send(send(cell, "imageView"), "setImage:", symbolImage(found.symbol, found.title))
 	return cell
+}
+
+func newCell(owner objc.ID) objc.ID {
+	cell := send(send(send(class("NSTableCellView"), "alloc"), "initWithFrame:", rect{Size: size{Width: 200, Height: 24}}), "autorelease")
+	send(cell, "setIdentifier:", str(cellIdentifier))
+	image := send(send(send(class("NSImageView"), "alloc"), "initWithFrame:", rect{Size: size{Width: symbolSide, Height: symbolSide}}), "autorelease")
+	field := send(class("NSTextField"), "labelWithString:", str(""))
+	send(field, "setLineBreakMode:", uint(4)) // NSLineBreakByTruncatingTail
+	send(field, "setUsesSingleLineMode:", true)
+	send(field, "setDelegate:", owner)
+	// A long title gives way to the cell's width rather than pushing past it.
+	send(field, "setContentCompressionResistancePriority:forOrientation:", float32(250), 0)
+	send(field, "setContentHuggingPriority:forOrientation:", float32(1), 0)
+	for _, part := range []objc.ID{image, field} {
+		send(part, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(cell, "addSubview:", part)
+	}
+	send(cell, "setImageView:", image)
+	send(cell, "setTextField:", field)
+	activate(
+		send(send(image, "leadingAnchor"), "constraintEqualToAnchor:constant:", send(cell, "leadingAnchor"), float64(2)),
+		send(send(image, "centerYAnchor"), "constraintEqualToAnchor:", send(cell, "centerYAnchor")),
+		send(send(image, "widthAnchor"), "constraintEqualToConstant:", float64(symbolSide)),
+		send(send(image, "heightAnchor"), "constraintEqualToConstant:", float64(symbolSide)),
+		send(send(field, "leadingAnchor"), "constraintEqualToAnchor:constant:", send(image, "trailingAnchor"), float64(6)),
+		send(send(field, "trailingAnchor"), "constraintEqualToAnchor:constant:", send(cell, "trailingAnchor"), float64(-2)),
+		send(send(field, "centerYAnchor"), "constraintEqualToAnchor:", send(cell, "centerYAnchor")),
+	)
+	return cell
+}
+
+// The SF Symbol before a title, in points.
+const symbolSide = 16
+
+func activate(constraints ...objc.ID) {
+	for _, constraint := range constraints {
+		send(constraint, "setActive:", true)
+	}
 }
 
 // ---- the main thread --------------------------------------------------------------------------
