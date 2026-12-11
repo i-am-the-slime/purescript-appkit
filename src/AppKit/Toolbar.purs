@@ -30,6 +30,9 @@ module AppKit.Toolbar
   , setSelectedSegment
   , setPresence
   , clickedOn
+  , Pane
+  , showPaneToolbar
+  , selectPane
   ) where
 
 import Prelude
@@ -189,3 +192,27 @@ setPresence :: Toolbar -> ItemId -> Presence -> Effect Unit
 setPresence toolbar id presence = setPresentImpl toolbar (un ItemId id) (presence == Present)
 
 foreign import setPresentImpl :: Toolbar -> String -> Boolean -> Effect Unit
+
+-- | A pane of a settings window: an SF Symbol over its name.
+type Pane = { id :: ItemId, symbol :: SymbolName, label :: ItemLabel }
+
+-- | Puts a settings window's toolbar on the window, as macOS's own settings have it: the panes'
+-- | symbols over their names, in the middle, the chosen one selected, the window's title above
+-- | them. Choosing a pane selects it at once and calls back with its id.
+showPaneToolbar :: WindowAddress -> Array Pane -> ItemId -> (ItemId -> Effect Unit) -> Effect Toolbar
+showPaneToolbar window panes chosen whenChosen = do
+  toolbar <- newToolbarImpl (un WindowAddress window) (mkEffectFn2 \id _ -> chosenPane (ItemId id))
+  for_ panes \pane -> addPaneImpl toolbar (un ItemId pane.id) (un SymbolName pane.symbol) (un ItemLabel pane.label)
+  attachPanesImpl toolbar (un ItemId chosen)
+  pure toolbar
+  where
+  chosenPane id = when (Array.any (\pane -> pane.id == id) panes) (whenChosen id)
+
+foreign import addPaneImpl :: Toolbar -> String -> String -> String -> Effect Unit
+foreign import attachPanesImpl :: Toolbar -> String -> Effect Unit
+
+-- | Shows that pane of a settings window's toolbar selected.
+selectPane :: Toolbar -> ItemId -> Effect Unit
+selectPane toolbar id = selectPaneImpl toolbar (un ItemId id)
+
+foreign import selectPaneImpl :: Toolbar -> String -> Effect Unit

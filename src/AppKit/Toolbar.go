@@ -23,6 +23,10 @@ type toolbar struct {
 	items map[string]objc.ID
 	// owner is the Objective-C object that is the toolbar's delegate and its items' target.
 	owner objc.ID
+	// panes are the items of a settings window's toolbar, one of them selected; native is the
+	// NSToolbar, once attached.
+	panes  []string
+	native objc.ID
 }
 
 // selectionMode is NSToolbarItemGroupSelectionMode.
@@ -78,25 +82,67 @@ func AddSystemItemImpl(bar Toolbar, constant string) {
 
 const systemPrefix = "system:"
 
+// AddPaneImpl adds a pane of a settings window's toolbar: its symbol over its label, selectable.
+func AddPaneImpl(bar Toolbar, id string, symbol string, label string) {
+	bar.order = append(bar.order, id)
+	bar.panes = append(bar.panes, id)
+	bar.build = append(bar.build, func() (string, objc.ID) {
+		item := send(send(class("NSToolbarItem"), "alloc"), "initWithItemIdentifier:", str(id))
+		send(item, "setImage:", symbolImage(symbol, label))
+		send(item, "setLabel:", str(label))
+		send(item, "setToolTip:", str(label))
+		send(item, "setTarget:", bar.owner)
+		send(item, "setAction:", sel("chosePane:"))
+		return id, item
+	})
+}
+
 // AttachImpl builds the toolbar and puts it on the window: unified with the title bar, symbols
 // only, not customisable. The title bar keeps its separator hidden and its title away.
 func AttachImpl(bar Toolbar) {
 	onMainThread(func() {
-		bar.owner = retain(send(toolbarOwnerClass(), "new"))
-		owners.Store(bar.owner, bar)
-		for _, build := range bar.build {
-			id, item := build()
-			bar.items[id] = item
-		}
-		native := send(send(class("NSToolbar"), "alloc"), "initWithIdentifier:", str("purescript-appkit.toolbar"))
-		send(native, "setDelegate:", bar.owner)
-		send(native, "setDisplayMode:", uint(2)) // NSToolbarDisplayModeIconOnly
-		send(native, "setAllowsUserCustomization:", false)
+		native := bar.built(2) // NSToolbarDisplayModeIconOnly
 		send(bar.window, "setToolbar:", native)
 		send(bar.window, "setToolbarStyle:", 3) // NSWindowToolbarStyleUnified
 		send(bar.window, "setTitleVisibility:", 1) // NSWindowTitleHidden
 		if responds(bar.window, "setTitlebarSeparatorStyle:") {
 			send(bar.window, "setTitlebarSeparatorStyle:", 1) // NSTitlebarSeparatorStyleNone
+		}
+	})
+}
+
+// AttachPanesImpl builds a settings window's toolbar and puts it on the window as macOS's own
+// settings have it: the panes' symbols over their labels in the middle, the chosen one selected,
+// the window's title above them.
+func AttachPanesImpl(bar Toolbar, selected string) {
+	onMainThread(func() {
+		native := bar.built(1) // NSToolbarDisplayModeIconAndLabel
+		send(native, "setSelectedItemIdentifier:", str(selected))
+		send(bar.window, "setToolbar:", native)
+		send(bar.window, "setToolbarStyle:", 2) // NSWindowToolbarStylePreference
+	})
+}
+
+// built makes the items and the NSToolbar, its owner their target and its delegate.
+func (bar *toolbar) built(displayMode uint) objc.ID {
+	bar.owner = retain(send(toolbarOwnerClass(), "new"))
+	owners.Store(bar.owner, bar)
+	for _, build := range bar.build {
+		id, item := build()
+		bar.items[id] = item
+	}
+	bar.native = send(send(class("NSToolbar"), "alloc"), "initWithIdentifier:", str("purescript-appkit.toolbar"))
+	send(bar.native, "setDelegate:", bar.owner)
+	send(bar.native, "setDisplayMode:", displayMode)
+	send(bar.native, "setAllowsUserCustomization:", false)
+	return bar.native
+}
+
+// SelectPaneImpl shows that pane of a settings window's toolbar selected.
+func SelectPaneImpl(bar Toolbar, id string) {
+	onMainThread(func() {
+		if bar.native != 0 {
+			send(bar.native, "setSelectedItemIdentifier:", str(id))
 		}
 	})
 }
@@ -171,6 +217,25 @@ func toolbarOwnerClass() objc.ID {
 		ownerClass = registerClass("PureScriptAppKitToolbarOwner", "NSObject",
 			method{"toolbarDefaultItemIdentifiers:", identifiers},
 			method{"toolbarAllowedItemIdentifiers:", identifiers},
+			method{"toolbarSelectableItemIdentifiers:", func(self objc.ID, _ objc.SEL, _ objc.ID) objc.ID {
+				bar, ok := ownerOf(self)
+				if !ok {
+					return array()
+				}
+				ids := make([]objc.ID, len(bar.panes))
+				for index, id := range bar.panes {
+					ids[index] = str(id)
+				}
+				return array(ids...)
+			}},
+			method{"chosePane:", func(self objc.ID, _ objc.SEL, sender objc.ID) {
+				bar, ok := ownerOf(self)
+				if !ok {
+					return
+				}
+				id := goString(send(sender, "itemIdentifier"))
+				go eventloop.Turn(func() { bar.clicked(id, 0) })
+			}},
 			method{"toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:", func(self objc.ID, _ objc.SEL, _ objc.ID, identifier objc.ID, _ bool) objc.ID {
 				bar, ok := ownerOf(self)
 				if !ok {
