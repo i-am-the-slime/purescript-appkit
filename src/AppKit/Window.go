@@ -35,6 +35,79 @@ func UseWindowBackgroundImpl(window int) {
 	})
 }
 
+// margin is the room around a window's content, as macOS's settings windows have it.
+const margin = 20.0
+
+// NewFixedWindowImpl is a hidden window that only closes: titled, with a close button, not
+// resizable; Esc closes it as ⌘W does, and closing only hides it.
+func NewFixedWindowImpl(width int) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(fixedWindowClass(), "alloc"), "initWithContentRect:styleMask:backing:defer:",
+			rect{Size: size{Width: float64(width), Height: 200}},
+			uint(1|2), // NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+			uint(2),   // NSBackingStoreBuffered
+			false)
+		send(made, "setReleasedWhenClosed:", false)
+		send(made, "center")
+	})
+	return int(uintptr(made))
+}
+
+var registerFixedWindow sync.Once
+var fixedWindow objc.ID
+
+// fixedWindowClass is NSWindow, but Esc closes it.
+func fixedWindowClass() objc.ID {
+	registerFixedWindow.Do(func() {
+		fixedWindow = registerClass("PureScriptAppKitFixedWindow", "NSWindow",
+			method{"cancelOperation:", func(self objc.ID, _ objc.SEL, _ objc.ID) {
+				send(self, "performClose:", self)
+			}},
+		)
+	})
+	return fixedWindow
+}
+
+func SetTitleImpl(window int, title string) {
+	onMainThread(func() {
+		send(objc.ID(uintptr(window)), "setTitle:", str(title))
+	})
+}
+
+// ShowContentImpl puts the view at the top in the middle of a new content view and fits the
+// window's height to it, keeping the top edge; animated when the window is visible.
+func ShowContentImpl(window int, view int) {
+	onMainThread(func() {
+		native := objc.ID(uintptr(window))
+		shown := objc.ID(uintptr(view))
+		width := objc.Send[rect](native, sel("contentLayoutRect")).Size.Width
+		send(shown, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		needs := objc.Send[size](shown, sel("fittingSize"))
+		height := needs.Height + 2*margin
+		content := send(send(class("NSView"), "alloc"), "initWithFrame:", rect{Size: size{Width: width, Height: height}})
+		send(content, "addSubview:", shown)
+		send(send(send(shown, "topAnchor"), "constraintEqualToAnchor:constant:", send(content, "topAnchor"), margin), "setActive:", true)
+		send(send(send(shown, "centerXAnchor"), "constraintEqualToAnchor:", send(content, "centerXAnchor")), "setActive:", true)
+		before := objc.Send[rect](native, sel("frame"))
+		// The title bar and toolbar are above the content layout rectangle, not in the content rect.
+		chrome := before.Size.Height - objc.Send[rect](native, sel("contentLayoutRect")).Size.Height
+		fitted := rect{Size: size{Width: before.Size.Width, Height: height + chrome}}
+		fitted.Origin = point{X: before.Origin.X, Y: before.Origin.Y + before.Size.Height - fitted.Size.Height}
+		visible := objc.Send[bool](native, sel("isVisible"))
+		send(native, "setContentView:", content)
+		send(native, "setFrame:display:animate:", fitted, true, visible)
+	})
+}
+
+// BringToFrontImpl shows the window in front, the key one, and activates the app.
+func BringToFrontImpl(window int) {
+	onMainThread(func() {
+		send(send(class("NSApplication"), "sharedApplication"), "activateIgnoringOtherApps:", true)
+		send(objc.ID(uintptr(window)), "makeKeyAndOrderFront:", objc.ID(0))
+	})
+}
+
 // ---- the main thread --------------------------------------------------------------------------
 
 var registerRunner sync.Once
@@ -74,6 +147,13 @@ func onMainThread(call func()) {
 }
 
 // ---- Objective-C ------------------------------------------------------------------------------
+
+type point struct{ X, Y float64 }
+type size struct{ Width, Height float64 }
+type rect struct {
+	Origin point
+	Size   size
+}
 
 var appKit = func() uintptr {
 	library, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_GLOBAL|purego.RTLD_NOW)
