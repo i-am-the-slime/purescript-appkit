@@ -97,6 +97,12 @@ data Item
   | Segments { id :: ItemId, label :: ItemLabel, segments :: Array Segment }
   -- | Room that grows with the window: what comes after it is on the right.
   | FlexibleSpace
+  -- | AppKit's own sidebar button, which collapses and brings back the sidebar of the window's
+  -- | split view (`AppKit.SplitView`); it says nothing to `showToolbar`'s callback.
+  | SidebarToggle
+  -- | Where the sidebar ends: what comes before it stays over the sidebar, what comes after it
+  -- | over the content beside it, as the sidebar is dragged wider or collapsed.
+  | SidebarTrackingSeparator
 
 derive instance Eq Item
 
@@ -144,12 +150,15 @@ showToolbar window items whenClicked = do
   addItem toolbar = case _ of
     Toggle toggle -> addToggleImpl toolbar (un ItemId toggle.id) (un SymbolName toggle.symbol) (un ItemLabel toggle.label) (un ToolTip toggle.toolTip)
     Segments control -> addSegmentsImpl toolbar (un ItemId control.id) (un ItemLabel control.label) (control.segments <#> _.symbol >>> un SymbolName) (control.segments <#> _.label >>> un ItemLabel)
-    FlexibleSpace -> addFlexibleSpaceImpl toolbar
+    FlexibleSpace -> addSystemItemImpl toolbar "NSToolbarFlexibleSpaceItemIdentifier"
+    SidebarToggle -> addSystemItemImpl toolbar "NSToolbarToggleSidebarItemIdentifier"
+    SidebarTrackingSeparator -> addSystemItemImpl toolbar "NSToolbarSidebarTrackingSeparatorItemIdentifier"
 
 foreign import newToolbarImpl :: Int -> EffectFn2 String Int Unit -> Effect Toolbar
 foreign import addToggleImpl :: Toolbar -> String -> String -> String -> String -> Effect Unit
 foreign import addSegmentsImpl :: Toolbar -> String -> String -> Array String -> Array String -> Effect Unit
-foreign import addFlexibleSpaceImpl :: Toolbar -> Effect Unit
+-- | One of AppKit's own items, by the name of the constant that is its identifier.
+foreign import addSystemItemImpl :: Toolbar -> String -> Effect Unit
 foreign import attachImpl :: Toolbar -> Effect Unit
 
 -- | What a click on the item with that id means: nothing for an id the toolbar doesn't hold or a

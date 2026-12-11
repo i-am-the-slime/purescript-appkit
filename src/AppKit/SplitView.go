@@ -1,0 +1,255 @@
+package ffi
+
+import (
+	"sync"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+	"github.com/i-am-the-slime/iris-go/eventloop"
+)
+
+const runnerClass = "PureScriptAppKitSplitViewMainThread"
+
+// SplitView is a window's NSSplitViewController: a sidebar and, beside it, what the window showed
+// before.
+type SplitView = *splitView
+
+type splitView struct {
+	window     objc.ID
+	controller objc.ID
+	monitor    objc.ID
+}
+
+type point struct{ X, Y float64 }
+type size struct{ Width, Height float64 }
+type rect struct {
+	Origin point
+	Size   size
+}
+
+// Autoresizing masks.
+const (
+	maxXMargin    = 4
+	widthSizable  = 2
+	heightSizable = 16
+	maxYMargin    = 32
+)
+
+// The bottom bar's height and the room between its buttons, in points.
+const (
+	barHeight  = 36
+	buttonSize = 28
+	barInset   = 12
+)
+
+// Key events and the modifier keys, as NSEvent counts them.
+const (
+	keyDownMask      = uint64(1) << 10
+	commandKey       = uint(1) << 20
+	independentFlags = uint(0xffff0000)
+)
+
+// SplitWindowImpl puts the window's content view, as it is, into the split view's content pane and
+// the sidebar beside it, with the buttons in a bar along the sidebar's bottom. The window keeps
+// its frame; AppKit remembers the sidebar's width and whether it is collapsed under the name.
+func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, minimumWidth int, maximumWidth int) SplitView {
+	made := &splitView{window: objc.ID(uintptr(window))}
+	onMainThread(func() {
+		frame := objc.Send[rect](made.window, sel("frame"))
+		content := send(made.window, "contentView")
+		send(content, "retain")
+		bounds := objc.Send[rect](content, sel("bounds"))
+		// The content leaves the window before it goes into the split view: a view is in one
+		// place at a time, and a window's content view is no subview.
+		send(made.window, "setContentView:", send(send(send(class("NSView"), "alloc"), "initWithFrame:", bounds), "autorelease"))
+		send(content, "setFrame:", bounds)
+
+		contentController := send(send(class("NSViewController"), "alloc"), "init")
+		send(contentController, "setView:", content)
+
+		sidebarController := send(send(class("NSViewController"), "alloc"), "init")
+		send(sidebarController, "setView:", sidebarWith(objc.ID(uintptr(sidebar)), buttons, bounds.Size.Height))
+
+		made.controller = send(send(class("NSSplitViewController"), "alloc"), "init")
+		sidebarItem := send(class("NSSplitViewItem"), "sidebarWithViewController:", sidebarController)
+		send(sidebarItem, "setMinimumThickness:", float64(minimumWidth))
+		send(sidebarItem, "setMaximumThickness:", float64(maximumWidth))
+		send(sidebarItem, "setCanCollapse:", true)
+		contentItem := send(class("NSSplitViewItem"), "splitViewItemWithViewController:", contentController)
+		send(made.controller, "addSplitViewItem:", sidebarItem)
+		send(made.controller, "addSplitViewItem:", contentItem)
+		splitter := send(made.controller, "splitView")
+		send(splitter, "setAutosaveName:", str(autosave))
+		send(send(made.controller, "view"), "setFrame:", bounds)
+
+		send(made.window, "setContentViewController:", made.controller)
+		send(made.window, "setFrame:display:", frame, true)
+		send(made.controller, "retain")
+	})
+	return made
+}
+
+// sidebarWith is the sidebar's view: what it shows above, the buttons in a bar below.
+func sidebarWith(shown objc.ID, buttons []int, height float64) objc.ID {
+	width := 240.0
+	holder := send(send(class("NSView"), "alloc"), "initWithFrame:", rect{Size: size{Width: width, Height: height}})
+	bar := 0.0
+	if len(buttons) > 0 {
+		bar = barHeight
+	}
+	send(shown, "removeFromSuperview")
+	send(shown, "setFrame:", rect{Origin: point{Y: bar}, Size: size{Width: width, Height: height - bar}})
+	send(shown, "setAutoresizingMask:", uint(widthSizable|heightSizable))
+	send(holder, "addSubview:", shown)
+	for index, address := range buttons {
+		button := objc.ID(uintptr(address))
+		send(button, "setFrame:", rect{Origin: point{X: barInset + float64(index)*(buttonSize+4), Y: (barHeight - buttonSize) / 2}, Size: size{Width: buttonSize, Height: buttonSize}})
+		send(button, "setAutoresizingMask:", uint(maxXMargin|maxYMargin))
+		send(holder, "addSubview:", button)
+	}
+	return holder
+}
+
+// ToggleSidebarImpl collapses the sidebar or brings it back, as the toolbar's sidebar button does.
+func ToggleSidebarImpl(split SplitView) {
+	onMainThread(func() { toggle(split) })
+}
+
+func toggle(split SplitView) {
+	send(split.controller, "toggleSidebar:", objc.ID(0))
+}
+
+// ToggleSidebarOnCommandKeyImpl collapses or brings back the sidebar on ⌘ and the key, wherever
+// the keyboard is in the window: in its web view too, which then doesn't hear it.
+func ToggleSidebarOnCommandKeyImpl(split SplitView, key string) {
+	onMainThread(func() {
+		if split.monitor != 0 {
+			return
+		}
+		handler := objc.NewBlock(func(_ objc.Block, event objc.ID) objc.ID {
+			if send(event, "window") != split.window {
+				return event
+			}
+			flags := objc.Send[uint](event, sel("modifierFlags")) & independentFlags
+			if flags&^uint(1<<16) != commandKey || goString(send(event, "charactersIgnoringModifiers")) != key {
+				return event
+			}
+			toggle(split)
+			return 0
+		})
+		split.monitor = send(send(class("NSEvent"), "addLocalMonitorForEventsMatchingMask:handler:", keyDownMask, handler), "retain")
+	})
+}
+
+// ---- the main thread --------------------------------------------------------------------------
+
+var registerRunner sync.Once
+var runner objc.ID
+var pendingLock sync.Mutex
+var pending = map[int]func(){}
+var nextPending int
+
+// onMainThread runs the call on the main thread and waits for it, without the global lock, so
+// fibers go on meanwhile.
+func onMainThread(call func()) {
+	registerRunner.Do(func() {
+		registerClass(runnerClass, "NSObject",
+			method{"run:", func(_ objc.ID, _ objc.SEL, key objc.ID) {
+				number := objc.Send[int](key, sel("integerValue"))
+				pendingLock.Lock()
+				work := pending[number]
+				delete(pending, number)
+				pendingLock.Unlock()
+				if work != nil {
+					work()
+				}
+			}},
+		)
+		runner = send(send(class(runnerClass), "new"), "retain")
+	})
+	pendingLock.Lock()
+	nextPending++
+	key := nextPending
+	pending[key] = call
+	pendingLock.Unlock()
+	eventloop.Unlocked(func() {
+		number := send(send(class("NSNumber"), "alloc"), "initWithInteger:", key)
+		send(runner, "performSelectorOnMainThread:withObject:waitUntilDone:", sel("run:"), number, true)
+		send(number, "release")
+	})
+}
+
+// ---- Objective-C ------------------------------------------------------------------------------
+
+var appKit = func() uintptr {
+	library, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_GLOBAL|purego.RTLD_NOW)
+	if err != nil {
+		panic(err)
+	}
+	return library
+}()
+
+var selectors sync.Map
+
+func sel(name string) objc.SEL {
+	if found, ok := selectors.Load(name); ok {
+		return found.(objc.SEL)
+	}
+	registered := objc.RegisterName(name)
+	selectors.Store(name, registered)
+	return registered
+}
+
+func class(name string) objc.ID {
+	_ = appKit
+	return objc.ID(objc.GetClass(name))
+}
+
+func send(receiver objc.ID, selector string, args ...any) objc.ID {
+	return receiver.Send(sel(selector), args...)
+}
+
+func responds(receiver objc.ID, selector string) bool {
+	return objc.Send[bool](receiver, sel("respondsToSelector:"), sel(selector))
+}
+
+func str(text string) objc.ID {
+	return send(class("NSString"), "stringWithUTF8String:", text)
+}
+
+func goString(object objc.ID) string {
+	if object == 0 {
+		return ""
+	}
+	pointer := objc.Send[*byte](object, sel("UTF8String"))
+	if pointer == nil {
+		return ""
+	}
+	length := 0
+	for *(*byte)(unsafe.Add(unsafe.Pointer(pointer), length)) != 0 {
+		length++
+	}
+	return string(unsafe.Slice(pointer, length))
+}
+
+func symbolImage(name string, description string) objc.ID {
+	return send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", str(name), str(description))
+}
+
+type method struct {
+	name string
+	fn   any
+}
+
+func registerClass(name string, super string, methods ...method) objc.ID {
+	definitions := make([]objc.MethodDef, len(methods))
+	for index, defined := range methods {
+		definitions[index] = objc.MethodDef{Cmd: sel(defined.name), Fn: defined.fn}
+	}
+	registered, err := objc.RegisterClass(name, objc.GetClass(super), nil, nil, definitions)
+	if err != nil {
+		panic(err)
+	}
+	return objc.ID(registered)
+}

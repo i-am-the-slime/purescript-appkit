@@ -1,6 +1,7 @@
 package ffi
 
 import (
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -69,11 +70,13 @@ func AddSegmentsImpl(bar Toolbar, id string, label string, symbols []string, lab
 	})
 }
 
-func AddFlexibleSpaceImpl(bar Toolbar) {
-	bar.order = append(bar.order, flexibleSpace)
+// AddSystemItemImpl adds one of AppKit's own items, which AppKit makes itself, by the name of the
+// constant that is its identifier: NSToolbarFlexibleSpaceItemIdentifier, say.
+func AddSystemItemImpl(bar Toolbar, constant string) {
+	bar.order = append(bar.order, systemPrefix+constant)
 }
 
-const flexibleSpace = "NSToolbarFlexibleSpaceItem"
+const systemPrefix = "system:"
 
 // AttachImpl builds the toolbar and puts it on the window: unified with the title bar, symbols
 // only, not customisable. The title bar keeps its separator hidden and its title away.
@@ -157,8 +160,8 @@ func toolbarOwnerClass() objc.ID {
 			}
 			ids := make([]objc.ID, len(bar.order))
 			for index, id := range bar.order {
-				if id == flexibleSpace {
-					ids[index] = appKitString("NSToolbarFlexibleSpaceItemIdentifier")
+				if constant, isSystem := strings.CutPrefix(id, systemPrefix); isSystem {
+					ids[index] = appKitString(constant)
 				} else {
 					ids[index] = str(id)
 				}
