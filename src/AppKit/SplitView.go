@@ -2,6 +2,7 @@ package ffi
 
 import (
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -19,7 +20,22 @@ type splitView struct {
 	window     objc.ID
 	controller objc.ID
 	monitor    objc.ID
+	// The sidebar's item and view, what is told where the sidebar went, and what it was told last.
+	sidebarItem  objc.ID
+	sidebarView  objc.ID
+	observer     objc.ID
+	moved        func(bool, float64, float64)
+	told         bool
+	toldShown    bool
+	toldWidth    float64
+	slidingUntil time.Time
 }
+
+// How long AppKit's sidebar takes to slide in or out, ease-in-out, as measured on macOS 26.
+const slideSeconds = 0.25
+
+// The controllers made here, by their objects, for what AppKit calls on them.
+var splits sync.Map
 
 type point struct{ X, Y float64 }
 type size struct{ Width, Height float64 }
@@ -54,7 +70,10 @@ const (
 // the sidebar beside it, with the buttons in a bar along the sidebar's bottom. The window keeps
 // its frame. AppKit remembers the sidebar's width and whether it is collapsed under the name; the
 // first time, with nothing remembered, the sidebar starts at its initial width.
-func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, minimumWidth int, initialWidth int, maximumWidth int) SplitView {
+//
+// Under the sidebar (macOS 26 on), the content spans the whole window and the sidebar lies over
+// it in its glass; the content keeps its size while the sidebar slides, only its safe area changes.
+func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, minimumWidth int, initialWidth int, maximumWidth int, underSidebar bool) SplitView {
 	made := &splitView{window: objc.ID(uintptr(window))}
 	onMainThread(func() {
 		// Asked first: laying the split out below writes a width under the name already.
@@ -74,7 +93,8 @@ func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, mi
 		sidebarController := send(send(class("NSViewController"), "alloc"), "init")
 		send(sidebarController, "setView:", sidebarWith(objc.ID(uintptr(sidebar)), buttons, float64(initialWidth), bounds.Size.Height))
 
-		made.controller = send(send(class("NSSplitViewController"), "alloc"), "init")
+		made.controller = send(send(splitControllerClass(), "alloc"), "init")
+		splits.Store(made.controller, made)
 		// The split view is named before the controller has a view or any items, so the width
 		// AppKit remembered is the one it lays the sidebar out with from the start.
 		send(made.controller, "setSplitView:", splitViewNamed(autosave, bounds))
@@ -83,6 +103,11 @@ func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, mi
 		send(sidebarItem, "setMaximumThickness:", float64(maximumWidth))
 		send(sidebarItem, "setCanCollapse:", true)
 		contentItem := send(class("NSSplitViewItem"), "splitViewItemWithViewController:", contentController)
+		if underSidebar && responds(contentItem, "setAutomaticallyAdjustsSafeAreaInsets:") {
+			send(contentItem, "setAutomaticallyAdjustsSafeAreaInsets:", true)
+		}
+		made.sidebarItem = sidebarItem
+		made.sidebarView = send(sidebarController, "view")
 		send(made.controller, "addSplitViewItem:", sidebarItem)
 		send(made.controller, "addSplitViewItem:", contentItem)
 		send(send(made.controller, "view"), "setFrame:", bounds)
@@ -144,6 +169,82 @@ func ToggleSidebarImpl(split SplitView) {
 
 func toggle(split SplitView) {
 	send(split.controller, "toggleSidebar:", objc.ID(0))
+}
+
+// WhenSidebarMovesImpl tells where the sidebar is now, at once, and from then on wherever it goes:
+// shown and how wide, or collapsed, and for how many seconds it slides there (0: at once, as
+// when its edge is dragged or the window grows past it).
+func WhenSidebarMovesImpl(split SplitView, moved func(bool, float64, float64)) {
+	onMainThread(func() {
+		split.moved = moved
+		split.told = false
+		if split.observer == 0 {
+			split.observer = send(send(splitObserverClass(), "new"), "retain")
+			splits.Store(split.observer, split)
+			send(send(class("NSNotificationCenter"), "defaultCenter"), "addObserver:selector:name:object:",
+				split.observer, sel("resized:"), str("NSSplitViewDidResizeSubviewsNotification"), send(split.controller, "splitView"))
+		}
+		split.tell(0)
+	})
+}
+
+// tell says where the sidebar is, unless it was said already and the sidebar doesn't slide there.
+func (split SplitView) tell(seconds float64) {
+	shown := !objc.Send[bool](split.sidebarItem, sel("isCollapsed"))
+	width := objc.Send[rect](split.sidebarView, sel("frame")).Size.Width
+	if seconds == 0 && split.told && split.toldShown == shown && (!shown || split.toldWidth == width) {
+		return
+	}
+	split.told, split.toldShown, split.toldWidth = true, shown, width
+	if split.moved != nil {
+		moved := split.moved
+		go eventloop.Turn(func() { moved(shown, width, seconds) })
+	}
+}
+
+// splitControllerClass is NSSplitViewController, which also tells that the sidebar slides
+// whenever it is toggled: by the toolbar's button, the shortcut or `toggleSidebar`. The item is
+// collapsed (or not) as soon as AppKit starts sliding it.
+var registerSplitController sync.Once
+var splitController objc.ID
+
+func splitControllerClass() objc.ID {
+	registerSplitController.Do(func() {
+		toggleSidebar := sel("toggleSidebar:")
+		original := objc.Send[uintptr](class("NSSplitViewController"), sel("instanceMethodForSelector:"), toggleSidebar)
+		splitController = registerClass("PureScriptAppKitSplitViewController", "NSSplitViewController",
+			method{"toggleSidebar:", func(self objc.ID, cmd objc.SEL, sender objc.ID) {
+				purego.SyscallN(original, uintptr(self), uintptr(cmd), uintptr(sender))
+				if found, ok := splits.Load(self); ok {
+					split := found.(SplitView)
+					split.slidingUntil = time.Now().Add(time.Duration((slideSeconds + 0.1) * float64(time.Second)))
+					split.tell(slideSeconds)
+				}
+			}},
+		)
+	})
+	return splitController
+}
+
+// splitObserverClass hears the split view laid out anew: a drag of the sidebar's edge, the window
+// resized, AppKit's slide (told already, so not again until it is over).
+var registerSplitObserver sync.Once
+var splitObserver objc.ID
+
+func splitObserverClass() objc.ID {
+	registerSplitObserver.Do(func() {
+		splitObserver = registerClass("PureScriptAppKitSplitViewObserver", "NSObject",
+			method{"resized:", func(self objc.ID, _ objc.SEL, _ objc.ID) {
+				if found, ok := splits.Load(self); ok {
+					split := found.(SplitView)
+					if time.Now().After(split.slidingUntil) {
+						split.tell(0)
+					}
+				}
+			}},
+		)
+	})
+	return splitObserver
 }
 
 // ToggleSidebarOnCommandKeyImpl collapses or brings back the sidebar on ⌘ and the key, wherever
