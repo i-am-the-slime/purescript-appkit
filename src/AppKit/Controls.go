@@ -101,6 +101,197 @@ func NewLabelImpl(text string, secondary bool) int {
 	return int(uintptr(made))
 }
 
+// NewSwitchImpl is an NSSwitch, on or off; flipping it calls back with whether it is on now.
+func NewSwitchImpl(on bool, toolTip string, whenFlipped func(bool)) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(send(class("NSSwitch"), "alloc"), "initWithFrame:", rect{}), "retain")
+		send(made, "setControlSize:", 1) // NSControlSizeSmall
+		send(made, "setState:", stateOf(on))
+		if toolTip != "" {
+			send(made, "setToolTip:", str(toolTip))
+		}
+		whenActed(made, func(sender objc.ID) {
+			now := objc.Send[int](sender, sel("state")) == 1
+			go eventloop.Turn(func() { whenFlipped(now) })
+		})
+	})
+	return int(uintptr(made))
+}
+
+func stateOf(on bool) int {
+	if on {
+		return 1 // NSControlStateValueOn
+	}
+	return 0
+}
+
+// NewTitleFieldImpl is a field without a border or ground, in the semibold system font, as a
+// title is renamed in place; ↵ or leaving it calls back with what is typed. It is as narrow as
+// its row lets it be.
+func NewTitleFieldImpl(text string, placeholder string, whenEntered func(string)) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(class("NSTextField"), "textFieldWithString:", str(text)), "retain")
+		send(made, "setPlaceholderString:", str(placeholder))
+		send(made, "setBezeled:", false)
+		send(made, "setBordered:", false)
+		send(made, "setDrawsBackground:", false)
+		send(made, "setFocusRingType:", 1) // NSFocusRingTypeNone: the caret says where it is
+		fontSize := objc.Send[float64](class("NSFont"), sel("systemFontSize"))
+		send(made, "setFont:", send(class("NSFont"), "systemFontOfSize:weight:", fontSize, 0.3)) // semibold
+		send(send(made, "cell"), "setSendsActionOnEndEditing:", true)
+		send(send(made, "cell"), "setScrollable:", true)
+		send(send(made, "cell"), "setLineBreakMode:", 4) // NSLineBreakByTruncatingTail
+		whenActed(made, func(sender objc.ID) {
+			typed := goString(send(sender, "stringValue"))
+			go eventloop.Turn(func() { whenEntered(typed) })
+		})
+	})
+	return int(uintptr(made))
+}
+
+// SetEnabledImpl lets the control be used, or greys it out.
+func SetEnabledImpl(view int, enabled bool) {
+	onMainThread(func() {
+		send(objc.ID(uintptr(view)), "setEnabled:", enabled)
+	})
+}
+
+// SetToolTipImpl is what the pointer resting on the view shows from now on.
+func SetToolTipImpl(view int, toolTip string) {
+	onMainThread(func() {
+		send(objc.ID(uintptr(view)), "setToolTip:", str(toolTip))
+	})
+}
+
+// ---- the ring ---------------------------------------------------------------------------------
+
+// ringSize is the ring's diameter, its line's width, and how long it takes to fill or empty
+// calmly, in seconds.
+const (
+	ringSize      = 14.0
+	ringLine      = 2.0
+	ringSettling  = 1.2
+	ringAnimation = "fill"
+)
+
+type ring struct{ track, fill objc.ID }
+
+// rings finds a ring's layers by its view.
+var rings sync.Map
+
+// NewRingImpl is a small ring, empty, its track in the separator colour and its fill in the
+// secondary label colour, starting at the top and going clockwise.
+func NewRingImpl(toolTip string) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(send(ringViewClass(), "alloc"), "initWithFrame:", rect{Size: size{Width: ringSize, Height: ringSize}}), "retain")
+		send(made, "setWantsLayer:", true)
+		send(made, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		activate(send(send(made, "widthAnchor"), "constraintEqualToConstant:", ringSize))
+		activate(send(send(made, "heightAnchor"), "constraintEqualToConstant:", ringSize))
+		if toolTip != "" {
+			send(made, "setToolTip:", str(toolTip))
+		}
+		path := send(class("NSBezierPath"), "bezierPath")
+		send(path, "appendBezierPathWithArcWithCenter:radius:startAngle:endAngle:clockwise:", point{X: ringSize / 2, Y: ringSize / 2}, (ringSize-ringLine)/2, 90.0, -270.0, true)
+		shape := send(path, "CGPath")
+		drawn := ring{track: ringLayer(shape), fill: ringLayer(shape)}
+		send(drawn.fill, "setStrokeEnd:", 0.0)
+		layer := send(made, "layer")
+		send(layer, "addSublayer:", drawn.track)
+		send(layer, "addSublayer:", drawn.fill)
+		rings.Store(made, drawn)
+		colourRing(made, drawn)
+	})
+	return int(uintptr(made))
+}
+
+func ringLayer(shape objc.ID) objc.ID {
+	layer := send(send(class("CAShapeLayer"), "layer"), "retain")
+	send(layer, "setFrame:", rect{Size: size{Width: ringSize, Height: ringSize}})
+	send(layer, "setPath:", shape)
+	send(layer, "setFillColor:", objc.ID(0))
+	send(layer, "setLineWidth:", ringLine)
+	send(layer, "setLineCap:", str("round"))
+	return layer
+}
+
+// colourRing draws the ring in the colours of the view's appearance, light or dark.
+func colourRing(view objc.ID, drawn ring) {
+	colour := func() {
+		send(drawn.track, "setStrokeColor:", send(send(class("NSColor"), "separatorColor"), "CGColor"))
+		send(drawn.fill, "setStrokeColor:", send(send(class("NSColor"), "secondaryLabelColor"), "CGColor"))
+	}
+	appearance := send(view, "effectiveAppearance")
+	if responds(appearance, "performAsCurrentDrawingAppearance:") {
+		block := objc.NewBlock(func(_ objc.Block) { colour() })
+		send(appearance, "performAsCurrentDrawingAppearance:", block)
+		block.Release()
+	} else {
+		colour()
+	}
+}
+
+// ringViewClass is NSView, drawing its ring anew in the colours of a new appearance.
+var registerRingView sync.Once
+var ringView objc.ID
+
+func ringViewClass() objc.ID {
+	registerRingView.Do(func() {
+		ringView = registerClass("PureScriptAppKitRingView", "NSView",
+			method{"viewDidChangeEffectiveAppearance", func(self objc.ID, _ objc.SEL) {
+				self.SendSuper(sel("viewDidChangeEffectiveAppearance"))
+				if found, ok := rings.Load(self); ok {
+					colourRing(self, found.(ring))
+				}
+			}},
+		)
+	})
+	return ringView
+}
+
+// SetRingImpl fills the ring: from empty to full, evenly, over the seconds (when positive); else
+// calmly to full or to empty from where it stands now.
+func SetRingImpl(view int, fillingFor float64, full bool) {
+	onMainThread(func() {
+		found, ok := rings.Load(objc.ID(uintptr(view)))
+		if !ok {
+			return
+		}
+		fill := found.(ring).fill
+		from := objc.Send[float64](fill, sel("strokeEnd"))
+		if presented := send(fill, "presentationLayer"); presented != 0 {
+			from = objc.Send[float64](presented, sel("strokeEnd"))
+		}
+		to, seconds, timing := 0.0, ringSettling, "easeOut"
+		switch {
+		case fillingFor > 0:
+			from, to, seconds, timing = 0, 1, fillingFor, "linear"
+		case full:
+			to = 1
+		}
+		send(class("CATransaction"), "begin")
+		send(class("CATransaction"), "setDisableActions:", true)
+		send(fill, "removeAnimationForKey:", str(ringAnimation))
+		send(fill, "setStrokeEnd:", to)
+		animation := send(class("CABasicAnimation"), "animationWithKeyPath:", str("strokeEnd"))
+		send(animation, "setFromValue:", send(class("NSNumber"), "numberWithDouble:", from))
+		send(animation, "setToValue:", send(class("NSNumber"), "numberWithDouble:", to))
+		send(animation, "setDuration:", seconds)
+		send(animation, "setTimingFunction:", send(class("CAMediaTimingFunction"), "functionWithName:", str(timing)))
+		send(fill, "addAnimation:forKey:", animation, str(ringAnimation))
+		send(class("CATransaction"), "commit")
+	})
+}
+
+func activate(constraint objc.ID) { send(constraint, "setActive:", true) }
+
+func responds(receiver objc.ID, selector string) bool {
+	return objc.Send[bool](receiver, sel("respondsToSelector:"), sel(selector))
+}
+
 // rowKind is how a form's row is told: a control with a label, a view alone, or space.
 const (
 	labelledRow   = 0

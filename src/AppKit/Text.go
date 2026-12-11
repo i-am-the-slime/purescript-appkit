@@ -177,6 +177,11 @@ type messageField struct {
 	submitted func(bool) func(string)
 	escaped   func()
 	resized   func()
+	// An editor, not a message field: ↵ starts a new line, every change is told, and so is
+	// leaving it.
+	writing bool
+	changed func(string)
+	ended   func()
 }
 
 // messageFields finds a message field by its text view, for the text view's methods.
@@ -190,41 +195,73 @@ const textInset = 2.0
 func NewMessageFieldImpl(placeholder string, width int, minLines int, maxLines int, submitted func(bool) func(string), escaped func(), resized func()) int {
 	made := objc.ID(0)
 	onMainThread(func() {
-		made = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", rect{Size: size{Width: float64(width), Height: 20}})
-		send(made, "setTranslatesAutoresizingMaskIntoConstraints:", false)
-		send(made, "setHasVerticalScroller:", true)
-		send(made, "setAutohidesScrollers:", true)
-		send(made, "setScrollerStyle:", 1) // NSScrollerStyleOverlay
-		send(made, "setDrawsBackground:", false)
-		send(made, "setBorderType:", 0)
-		send(send(made, "contentView"), "setDrawsBackground:", false)
-		text := send(send(messageViewClass(), "alloc"), "initWithFrame:", rect{Size: size{Width: float64(width), Height: 20}})
-		send(text, "setRichText:", false)
-		send(text, "setImportsGraphics:", false)
-		send(text, "setAllowsUndo:", true)
-		send(text, "setDrawsBackground:", false)
-		send(text, "setFont:", send(class("NSFont"), "systemFontOfSize:", objc.Send[float64](class("NSFont"), sel("systemFontSize"))))
-		send(text, "setTextColor:", send(class("NSColor"), "labelColor"))
-		send(text, "setTextContainerInset:", size{Width: 0, Height: textInset})
-		send(text, "setVerticallyResizable:", true)
-		send(text, "setHorizontallyResizable:", false)
-		send(text, "setAutoresizingMask:", uint(2)) // NSViewWidthSizable
-		send(text, "setMinSize:", size{Width: 0, Height: 0})
-		send(text, "setMaxSize:", size{Width: math.MaxFloat32, Height: math.MaxFloat32})
-		container := send(text, "textContainer")
-		send(container, "setWidthTracksTextView:", true)
-		send(container, "setLineFragmentPadding:", 0.0)
-		if objc.Send[bool](text, sel("respondsToSelector:"), sel("setPlaceholderString:")) {
-			send(text, "setPlaceholderString:", str(placeholder))
-		}
-		send(made, "setDocumentView:", text)
-		field := &messageField{scroll: made, least: max(1, minLines), lines: max(1, minLines, maxLines), submitted: submitted, escaped: escaped, resized: resized}
-		field.shown = field.heightNeeded(text)
-		field.height = send(send(made, "heightAnchor"), "constraintEqualToConstant:", field.shown)
-		send(field.height, "setActive:", true)
-		messageFields.Store(text, field)
+		made = newTextField(placeholder, "", width, &messageField{least: max(1, minLines), lines: max(1, minLines, maxLines), submitted: submitted, escaped: escaped, resized: resized})
 	})
 	return int(uintptr(made))
+}
+
+// NewTextEditorImpl is a text view holding the text in a bezelled scroll view, its height
+// following its lines up to maxLines: ↵ starts a new line, every change is told, Esc or a click
+// elsewhere leaves it, and leaving it is told.
+func NewTextEditorImpl(text string, placeholder string, width int, minLines int, maxLines int, changed func(string), ended func(), resized func()) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = newTextField(placeholder, text, width, &messageField{least: max(1, minLines), lines: max(1, minLines, maxLines), resized: resized, writing: true, changed: changed, ended: ended})
+		send(made, "setBorderType:", 2) // NSBezelBorder
+	})
+	return int(uintptr(made))
+}
+
+// editorInset is the room around an editor's text inside its border.
+const editorInset = 4.0
+
+func newTextField(placeholder string, written string, width int, field *messageField) objc.ID {
+	made := send(send(class("NSScrollView"), "alloc"), "initWithFrame:", rect{Size: size{Width: float64(width), Height: 20}})
+	send(made, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+	send(made, "setHasVerticalScroller:", true)
+	send(made, "setAutohidesScrollers:", true)
+	send(made, "setScrollerStyle:", 1) // NSScrollerStyleOverlay
+	send(made, "setDrawsBackground:", false)
+	send(made, "setBorderType:", 0)
+	send(send(made, "contentView"), "setDrawsBackground:", false)
+	text := send(send(messageViewClass(), "alloc"), "initWithFrame:", rect{Size: size{Width: float64(width), Height: 20}})
+	send(text, "setRichText:", false)
+	send(text, "setImportsGraphics:", false)
+	send(text, "setAllowsUndo:", true)
+	send(text, "setDrawsBackground:", false)
+	send(text, "setFont:", send(class("NSFont"), "systemFontOfSize:", objc.Send[float64](class("NSFont"), sel("systemFontSize"))))
+	send(text, "setTextColor:", send(class("NSColor"), "labelColor"))
+	send(text, "setTextContainerInset:", size{Width: field.inset(), Height: field.inset()})
+	send(text, "setVerticallyResizable:", true)
+	send(text, "setHorizontallyResizable:", false)
+	send(text, "setAutoresizingMask:", uint(2)) // NSViewWidthSizable
+	send(text, "setMinSize:", size{Width: 0, Height: 0})
+	send(text, "setMaxSize:", size{Width: math.MaxFloat32, Height: math.MaxFloat32})
+	container := send(text, "textContainer")
+	send(container, "setWidthTracksTextView:", true)
+	send(container, "setLineFragmentPadding:", 0.0)
+	if objc.Send[bool](text, sel("respondsToSelector:"), sel("setPlaceholderString:")) {
+		send(text, "setPlaceholderString:", str(placeholder))
+	}
+	if written != "" {
+		send(text, "setString:", str(written))
+	}
+	send(made, "setDocumentView:", text)
+	field.scroll = made
+	field.shown = field.heightNeeded(text)
+	field.height = send(send(made, "heightAnchor"), "constraintEqualToConstant:", field.shown)
+	send(field.height, "setActive:", true)
+	messageFields.Store(text, field)
+	return made
+}
+
+// inset is the room around the text inside the field, above and below and, for an editor, at the
+// sides too.
+func (field *messageField) inset() float64 {
+	if field.writing {
+		return editorInset
+	}
+	return textInset
 }
 
 // heightNeeded is as high as the field's lines, `least` at the least and `lines` at the most.
@@ -234,7 +271,7 @@ func (field *messageField) heightNeeded(text objc.ID) float64 {
 	send(layout, "ensureLayoutForTextContainer:", container)
 	used := objc.Send[rect](layout, sel("usedRectForTextContainer:"), container).Size.Height
 	line := objc.Send[float64](layout, sel("defaultLineHeightForFont:"), send(text, "font"))
-	return math.Ceil(min(max(used, line*float64(field.least)), line*float64(field.lines)) + 2*textInset)
+	return math.Ceil(min(max(used, line*float64(field.least)), line*float64(field.lines)) + 2*field.inset())
 }
 
 // fit grows or shrinks the field to its lines, and says so when it did.
@@ -271,6 +308,14 @@ func messageViewClass() objc.ID {
 				}
 				key := objc.Send[uint16](event, sel("keyCode"))
 				flags := objc.Send[uint](event, sel("modifierFlags"))
+				if field.writing {
+					if key == escapeKey {
+						send(send(self, "window"), "makeFirstResponder:", objc.ID(0))
+					} else {
+						self.SendSuper(sel("keyDown:"), event)
+					}
+					return
+				}
 				switch {
 				case (key == returnKey || key == enterKey) && flags&(shiftKey|optionKey) != 0:
 					send(self, "insertNewlineIgnoringFieldEditor:", self)
@@ -288,7 +333,7 @@ func messageViewClass() objc.ID {
 				key := objc.Send[uint16](event, sel("keyCode"))
 				flags := objc.Send[uint](event, sel("modifierFlags"))
 				focused := send(send(self, "window"), "firstResponder") == self
-				if field != nil && focused && (key == returnKey || key == enterKey) && flags&commandKey != 0 && !objc.Send[bool](self, sel("hasMarkedText")) {
+				if field != nil && !field.writing && focused && (key == returnKey || key == enterKey) && flags&commandKey != 0 && !objc.Send[bool](self, sel("hasMarkedText")) {
 					field.submit(self, true)
 					return true
 				}
@@ -298,7 +343,19 @@ func messageViewClass() objc.ID {
 				self.SendSuper(sel("didChangeText"))
 				if field := fieldOf(self); field != nil {
 					field.fit(self)
+					if field.changed != nil {
+						typed := goString(send(self, "string"))
+						changed := field.changed
+						go eventloop.Turn(func() { changed(typed) })
+					}
 				}
+			}},
+			method{"resignFirstResponder", func(self objc.ID, _ objc.SEL) bool {
+				resigned := objc.SendSuper[bool](self, sel("resignFirstResponder"))
+				if field := fieldOf(self); resigned && field != nil && field.ended != nil {
+					go eventloop.Turn(field.ended)
+				}
+				return resigned
 			}},
 		)
 	})

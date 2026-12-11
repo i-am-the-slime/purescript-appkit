@@ -59,6 +59,25 @@ func NewDisclosureButtonImpl(title string, unfolded bool, clicked func()) int {
 	return int(uintptr(made))
 }
 
+// NewLinkButtonImpl is a borderless button of words in the link colour, left-aligned, its tool tip
+// saying where it leads, as a link in an inspector is.
+func NewLinkButtonImpl(title string, toolTip string, clicked func()) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		target := send(send(buttonTargetClass(), "new"), "retain")
+		buttons.Store(target, clicked)
+		made = send(class("NSButton"), "buttonWithTitle:target:action:", str(title), target, sel("clicked:"))
+		send(made, "setBordered:", false)
+		send(made, "setAlignment:", 0) // NSTextAlignmentLeft, also when it is made wider
+		send(made, "setContentTintColor:", send(class("NSColor"), "linkColor"))
+		send(made, "setToolTip:", str(toolTip))
+		send(send(made, "cell"), "setLineBreakMode:", 4) // NSLineBreakByTruncatingTail
+		send(made, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(made, "retain")
+	})
+	return int(uintptr(made))
+}
+
 func buttonTargetClass() objc.ID {
 	registerTarget.Do(func() {
 		targetClass = registerClass("PureScriptAppKitButtonTarget", "NSObject",

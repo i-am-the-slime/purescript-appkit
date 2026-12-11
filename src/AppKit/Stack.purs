@@ -14,6 +14,7 @@ module AppKit.Stack
   ( stackColumn
   , stackRow
   , scrollingColumn
+  , scrollingPane
   , setColumnViews
   , scrollToEnd
   ) where
@@ -51,6 +52,13 @@ scrollingColumn :: { maxHeight :: Points, spacing :: Points, views :: Array View
 scrollingColumn { maxHeight, spacing, views } = newScrollingColumnImpl (un Points maxHeight) (un Points spacing) (views <#> un ViewAddress) <#> ViewAddress
 
 foreign import newScrollingColumnImpl :: Int -> Int -> Array Int -> Effect Int
+
+-- | The view at the top of a pane that fills what it is put in (a split view's inspector), as wide
+-- | as the pane; higher than the pane, it scrolls, its scroller shown only while it scrolls.
+scrollingPane :: ViewAddress -> Effect ViewAddress
+scrollingPane shown = newScrollingPaneImpl (un ViewAddress shown) <#> ViewAddress
+
+foreign import newScrollingPaneImpl :: Int -> Effect Int
 
 -- | A scrolling column shows its end, where the latest is.
 scrollToEnd :: ViewAddress -> Effect Unit

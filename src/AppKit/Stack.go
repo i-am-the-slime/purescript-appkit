@@ -163,6 +163,51 @@ func NewScrollingColumnImpl(maxHeight int, spacing int, views []int) int {
 	return int(uintptr(made))
 }
 
+// NewScrollingPaneImpl is the view in a scroll view that fills what it is put in (a split view's
+// inspector, say) and keeps the view at its top, as wide as itself; a view higher than the pane
+// scrolls, its scroller shown only while it scrolls.
+func NewScrollingPaneImpl(address int) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		shown := objc.ID(uintptr(address))
+		holder := send(send(flippedViewClass(), "alloc"), "initWithFrame:", rect{})
+		send(holder, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(shown, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(holder, "addSubview:", shown)
+		for _, edge := range []string{"topAnchor", "bottomAnchor", "leadingAnchor", "trailingAnchor"} {
+			activate(send(send(shown, edge), "constraintEqualToAnchor:", send(holder, edge)))
+		}
+		made = send(send(class("NSScrollView"), "alloc"), "initWithFrame:", rect{Size: size{Width: 320, Height: 600}})
+		send(made, "setAutoresizingMask:", uint(2|16)) // NSViewWidthSizable | NSViewHeightSizable
+		send(made, "setHasVerticalScroller:", true)
+		send(made, "setHasHorizontalScroller:", false)
+		send(made, "setAutohidesScrollers:", true)
+		send(made, "setScrollerStyle:", 1) // NSScrollerStyleOverlay
+		send(made, "setDrawsBackground:", false)
+		send(made, "setBorderType:", 0)
+		clip := send(made, "contentView")
+		send(clip, "setDrawsBackground:", false)
+		send(made, "setDocumentView:", holder)
+		activate(send(send(holder, "topAnchor"), "constraintEqualToAnchor:", send(clip, "topAnchor")))
+		activate(send(send(holder, "leadingAnchor"), "constraintEqualToAnchor:", send(clip, "leadingAnchor")))
+		activate(send(send(holder, "widthAnchor"), "constraintEqualToAnchor:", send(clip, "widthAnchor")))
+	})
+	return int(uintptr(made))
+}
+
+// flippedViewClass is NSView counting from its top, so what it holds starts there in a scroll view.
+var registerFlippedView sync.Once
+var flippedView objc.ID
+
+func flippedViewClass() objc.ID {
+	registerFlippedView.Do(func() {
+		flippedView = registerClass("PureScriptAppKitFlippedView", "NSView",
+			method{"isFlipped", func(_ objc.ID, _ objc.SEL) bool { return true }},
+		)
+	})
+	return flippedView
+}
+
 // ScrollToEndImpl scrolls the scroll view to the end of what it shows.
 func ScrollToEndImpl(address int) {
 	onMainThread(func() {

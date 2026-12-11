@@ -3,10 +3,11 @@
 -- |
 -- |     plus <- symbolButton { symbol: SymbolName "plus", label: ItemLabel "New Document", toolTip: ToolTip "New Document (⌘N)" } (log "new")
 -- |     earlier <- disclosureButton { caption: Caption "3 earlier", unfolded: false } (log "unfold")
+-- |     other <- linkButton { caption: Caption "Verweise", toolTip: ToolTip "content/verweise.mdx" } (log "open")
 -- |
 -- | It is made on the main thread, as AppKit wants; a click runs holding the lock Aff fibers
 -- | share, as a fiber's step would.
-module AppKit.Button (symbolButton, disclosureButton) where
+module AppKit.Button (symbolButton, disclosureButton, linkButton) where
 
 import Prelude
 
@@ -29,3 +30,10 @@ disclosureButton :: { caption :: Caption, unfolded :: Boolean } -> Effect Unit -
 disclosureButton { caption, unfolded } clicked = newDisclosureButtonImpl (un Caption caption) unfolded clicked <#> ViewAddress
 
 foreign import newDisclosureButtonImpl :: String -> Boolean -> Effect Unit -> Effect Int
+
+-- | A borderless button of words in the link colour, as a link in an inspector is; the tool tip
+-- | says where it leads.
+linkButton :: { caption :: Caption, toolTip :: ToolTip } -> Effect Unit -> Effect ViewAddress
+linkButton { caption, toolTip } clicked = newLinkButtonImpl (un Caption caption) (un ToolTip toolTip) clicked <#> ViewAddress
+
+foreign import newLinkButtonImpl :: String -> String -> Effect Unit -> Effect Int

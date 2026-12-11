@@ -106,6 +106,12 @@ data Item
   -- | Where the sidebar ends: what comes before it stays over the sidebar, what comes after it
   -- | over the content beside it, as the sidebar is dragged wider or collapsed.
   | SidebarTrackingSeparator
+  -- | Where the inspector starts (`AppKit.SplitView`'s `Inspector`): what comes after it stays
+  -- | over the inspector while it is shown.
+  | InspectorTrackingSeparator
+  -- | AppKit's own inspector button, which collapses and brings back the inspector of the
+  -- | window's split view; it says nothing to `showToolbar`'s callback.
+  | InspectorToggle
 
 derive instance Eq Item
 
@@ -156,6 +162,8 @@ showToolbar window items whenClicked = do
     FlexibleSpace -> addSystemItemImpl toolbar "NSToolbarFlexibleSpaceItemIdentifier"
     SidebarToggle -> addSystemItemImpl toolbar "NSToolbarToggleSidebarItemIdentifier"
     SidebarTrackingSeparator -> addSystemItemImpl toolbar "NSToolbarSidebarTrackingSeparatorItemIdentifier"
+    InspectorTrackingSeparator -> addSystemItemImpl toolbar "NSToolbarInspectorTrackingSeparatorItemIdentifier"
+    InspectorToggle -> addSystemItemImpl toolbar "NSToolbarToggleInspectorItemIdentifier"
 
 foreign import newToolbarImpl :: Int -> EffectFn2 String Int Unit -> Effect Toolbar
 foreign import addToggleImpl :: Toolbar -> String -> String -> String -> String -> Effect Unit

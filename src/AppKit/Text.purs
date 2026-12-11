@@ -22,6 +22,7 @@ module AppKit.Text
   , setProse
   , symbolImage
   , messageField
+  , textEditor
   , messageText
   , setMessageText
   , giveKeyboard
@@ -97,6 +98,20 @@ messageField { placeholder, width, minLines, maxLines } { submitted, escaped, re
   newMessageFieldImpl (un Placeholder placeholder) (un Points width) minLines maxLines (\command typed -> submitted (if command then ByCommandReturn else ByReturn) (FieldText typed)) escaped resized <#> ViewAddress
 
 foreign import newMessageFieldImpl :: String -> Int -> Int -> Int -> (Boolean -> String -> Effect Unit) -> Effect Unit -> Effect Unit -> Effect Int
+
+-- | A field to write prose in, holding the text, an NSTextView in a bezel as AppKit's own forms
+-- | have it: `width` wide, `minLines` high at first and growing up to `maxLines` (then it scrolls),
+-- | telling `resized` when it grew or shrank. ↵ starts a new line; every change is told to
+-- | `changed` with all that is written, and leaving it (Esc, a click elsewhere) to `ended`.
+-- | `messageText` and `setMessageText` read and write it too; what they write is not told.
+textEditor
+  :: { text :: FieldText, placeholder :: Placeholder, width :: Points, minLines :: Int, maxLines :: Int }
+  -> { changed :: FieldText -> Effect Unit, ended :: Effect Unit, resized :: Effect Unit }
+  -> Effect ViewAddress
+textEditor { text, placeholder, width, minLines, maxLines } { changed, ended, resized } =
+  newTextEditorImpl (un FieldText text) (un Placeholder placeholder) (un Points width) minLines maxLines (changed <<< FieldText) ended resized <#> ViewAddress
+
+foreign import newTextEditorImpl :: String -> String -> Int -> Int -> Int -> (String -> Effect Unit) -> Effect Unit -> Effect Unit -> Effect Int
 
 -- | What is written in the message field now.
 messageText :: ViewAddress -> Effect FieldText

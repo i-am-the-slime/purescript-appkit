@@ -2,6 +2,13 @@
 -- | (NSPopUpButton), segments side by side (NSSegmentedControl), a field to type in
 -- | (NSTextField), words (a label), and the form that holds them (NSGridView), its labels on the
 -- | left, right-aligned, its controls on the right, in the system font with AppKit's spacing.
+-- | Besides, for an inspector's rows: a switch (NSSwitch), a title renamed in place, and a small
+-- | ring that fills as time passes.
+-- |
+-- |     on <- switchControl { on: true, toolTip: ToolTip "On" } \now -> log (show now)
+-- |     name <- titleField { text: FieldText "Roter Faden", placeholder: Placeholder "Name" } \(FieldText typed) -> log typed
+-- |     ring <- progressRing (ToolTip "Runs in 40 s")
+-- |     setRing ring (FillingFor 40.0)
 -- |
 -- |     model <- popUpButton { choices: [ { caption: Caption "Opus", toolTip: ToolTip "" }, { caption: Caption "Haiku", toolTip: ToolTip "Fastest" } ], chosen: Just (ChoiceIndex 0) } \(ChoiceIndex index) -> log (show index)
 -- |     thinking <- segmentedControl { choices: [ { caption: Caption "Low", toolTip: ToolTip "" }, { caption: Caption "High", toolTip: ToolTip "" } ], chosen: Nothing } \_ -> pure unit
@@ -23,6 +30,13 @@ module AppKit.Controls
   , secondaryLabel
   , FormRow(..)
   , formGrid
+  , switchControl
+  , titleField
+  , setEnabled
+  , setToolTip
+  , RingFill(..)
+  , progressRing
+  , setRing
   ) where
 
 import Prelude
@@ -128,3 +142,58 @@ foreign import newFormGridImpl :: Array Int -> Array String -> Array Int -> Effe
 
 indexOrNone :: Maybe ChoiceIndex -> Int
 indexOrNone = maybe (-1) (un ChoiceIndex)
+
+-- | A switch, on or off. Flipping it shows it at once and calls back with whether it is on now.
+switchControl :: { on :: Boolean, toolTip :: ToolTip } -> (Boolean -> Effect Unit) -> Effect ViewAddress
+switchControl { on, toolTip } whenFlipped = newSwitchImpl on (un ToolTip toolTip) whenFlipped <#> ViewAddress
+
+foreign import newSwitchImpl :: Boolean -> String -> (Boolean -> Effect Unit) -> Effect Int
+
+-- | A title Mark renames in place: words in the semibold system font, without a border or ground,
+-- | as narrow as its row lets it be. It calls back with what is typed when Mark presses ↵ or
+-- | leaves it.
+titleField :: { text :: FieldText, placeholder :: Placeholder } -> (FieldText -> Effect Unit) -> Effect ViewAddress
+titleField { text, placeholder } whenEntered =
+  newTitleFieldImpl (un FieldText text) (un Placeholder placeholder) (whenEntered <<< FieldText) <#> ViewAddress
+
+foreign import newTitleFieldImpl :: String -> String -> (String -> Effect Unit) -> Effect Int
+
+-- | The control can be used, or is greyed out and can't.
+setEnabled :: ViewAddress -> Boolean -> Effect Unit
+setEnabled view enabled = setEnabledImpl (un ViewAddress view) enabled
+
+foreign import setEnabledImpl :: Int -> Boolean -> Effect Unit
+
+-- | What the pointer resting on the view shows from now on.
+setToolTip :: ViewAddress -> ToolTip -> Effect Unit
+setToolTip view toolTip = setToolTipImpl (un ViewAddress view) (un ToolTip toolTip)
+
+foreign import setToolTipImpl :: Int -> String -> Effect Unit
+
+-- | How a ring fills: from empty to full, evenly, over so many seconds; or calmly, from where it
+-- | stands, to full or to empty.
+data RingFill = FillingFor Number | Full | Empty
+
+derive instance Eq RingFill
+
+instance Show RingFill where
+  show = case _ of
+    FillingFor seconds -> "(FillingFor " <> show seconds <> ")"
+    Full -> "Full"
+    Empty -> "Empty"
+
+-- | A small ring, 14 points across, empty: a track in the separator colour and its fill in the
+-- | secondary label colour, from the top, clockwise; light or dark as the window is.
+progressRing :: ToolTip -> Effect ViewAddress
+progressRing toolTip = newRingImpl (un ToolTip toolTip) <#> ViewAddress
+
+foreign import newRingImpl :: String -> Effect Int
+
+-- | The ring fills, by Core Animation: nothing ticks meanwhile.
+setRing :: ViewAddress -> RingFill -> Effect Unit
+setRing view = case _ of
+  FillingFor seconds -> setRingImpl (un ViewAddress view) seconds false
+  Full -> setRingImpl (un ViewAddress view) 0.0 true
+  Empty -> setRingImpl (un ViewAddress view) 0.0 false
+
+foreign import setRingImpl :: Int -> Number -> Boolean -> Effect Unit

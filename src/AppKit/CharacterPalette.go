@@ -2,6 +2,7 @@ package ffi
 
 import (
 	"sync"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -18,6 +19,98 @@ func ShowCharacterPaletteImpl() {
 		application := send(class("NSApplication"), "sharedApplication")
 		send(application, "orderFrontCharacterPalette:", objc.ID(0))
 	})
+}
+
+// characterFields finds what a character field tells, by the field.
+var characterFields sync.Map
+
+// NewCharacterFieldImpl is a small field for one character, an emoji, say, showing it centred, or
+// the placeholder when there is none. A click opens Emoji & Symbols for it, with what it shows
+// selected, so what is chosen there takes its place; each change is told with what the field
+// holds then, and what it holds is selected again for the next one.
+func NewCharacterFieldImpl(character string, placeholder string, toolTip string, changed func(string)) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(send(characterFieldClass(), "alloc"), "initWithFrame:", rect{Size: size{Width: characterWidth, Height: characterWidth}}), "retain")
+		send(made, "setStringValue:", str(character))
+		send(made, "setPlaceholderString:", str(placeholder))
+		send(made, "setToolTip:", str(toolTip))
+		send(made, "setBezeled:", false)
+		send(made, "setBordered:", false)
+		send(made, "setDrawsBackground:", false)
+		send(made, "setAlignment:", 1) // NSTextAlignmentCenter
+		send(made, "setFont:", send(class("NSFont"), "systemFontOfSize:", 15.0))
+		send(send(made, "cell"), "setScrollable:", true)
+		send(made, "setTranslatesAutoresizingMaskIntoConstraints:", false)
+		send(send(send(made, "widthAnchor"), "constraintEqualToConstant:", characterWidth), "setActive:", true)
+		characterFields.Store(made, changed)
+	})
+	return int(uintptr(made))
+}
+
+// characterWidth is how wide a character field is, in points: room for one emoji.
+const characterWidth = 26.0
+
+var registerCharacterField sync.Once
+var characterField objc.ID
+
+func characterFieldClass() objc.ID {
+	registerCharacterField.Do(func() {
+		characterField = registerClass("PureScriptAppKitCharacterField", "NSTextField",
+			method{"mouseDown:", func(self objc.ID, _ objc.SEL, event objc.ID) {
+				self.SendSuper(sel("mouseDown:"), event)
+				if editor := send(self, "currentEditor"); editor != 0 {
+					send(editor, "selectAll:", objc.ID(0))
+				}
+				send(send(class("NSApplication"), "sharedApplication"), "orderFrontCharacterPalette:", objc.ID(0))
+			}},
+			method{"textDidChange:", func(self objc.ID, _ objc.SEL, notification objc.ID) {
+				self.SendSuper(sel("textDidChange:"), notification)
+				editor := send(notification, "object")
+				typed := goString(send(editor, "string"))
+				if found, ok := characterFields.Load(self); ok {
+					changed := found.(func(string))
+					go eventloop.Turn(func() { changed(typed) })
+				}
+				send(editor, "selectAll:", objc.ID(0))
+			}},
+		)
+	})
+	return characterField
+}
+
+// SetCharacterImpl is what the character field shows from now on: the character, or the
+// placeholder for none.
+func SetCharacterImpl(field int, character string) {
+	onMainThread(func() {
+		shown := objc.ID(uintptr(field))
+		send(shown, "setStringValue:", str(character))
+		if editor := send(shown, "currentEditor"); editor != 0 {
+			send(editor, "selectAll:", objc.ID(0))
+		}
+	})
+}
+
+type point struct{ X, Y float64 }
+type size struct{ Width, Height float64 }
+type rect struct {
+	Origin point
+	Size   size
+}
+
+func goString(object objc.ID) string {
+	if object == 0 {
+		return ""
+	}
+	pointer := objc.Send[*byte](object, sel("UTF8String"))
+	if pointer == nil {
+		return ""
+	}
+	length := 0
+	for *(*byte)(unsafe.Add(unsafe.Pointer(pointer), length)) != 0 {
+		length++
+	}
+	return string(unsafe.Slice(pointer, length))
 }
 
 // ---- the main thread --------------------------------------------------------------------------
