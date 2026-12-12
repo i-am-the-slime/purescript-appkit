@@ -1,10 +1,11 @@
 package:
   name: appkit
-  description: macOS AppKit for PureScript compiled to Go with Iris, through purego and the Objective-C runtime; a native toolbar, sidebar (split view and source-list outline), popover, buttons, form controls, stacks and text for any NSWindow
+  description: macOS AppKit for PureScript compiled to Go with Iris, through purego and the Objective-C runtime; a native toolbar, sidebar (split view and source-list outline), popover, buttons, form controls, stacks, text and sound for any NSWindow
   dependencies:
     - arrays
     - effect
     - foldable-traversable
+    - go-bytes
     - go-os
     - maybe
     - newtype
@@ -19,6 +20,10 @@ workspace:
   packageSet:
     url: https://raw.githubusercontent.com/rowtype-yoga/purescript-go-package-sets/go-0.1.18-20261201/packages.json
   extraPackages:
+    go-bytes:
+      git: https://github.com/i-am-the-slime/purescript-go.git
+      ref: 14c2061ab0f8ce5a8a4a95b42b44694d50190bbc
+      subdir: packages/go-bytes
     go-os:
       git: https://github.com/i-am-the-slime/purescript-go.git
       ref: 14c2061ab0f8ce5a8a4a95b42b44694d50190bbc
