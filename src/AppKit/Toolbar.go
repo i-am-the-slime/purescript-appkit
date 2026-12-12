@@ -21,6 +21,8 @@ type toolbar struct {
 	// build makes the items, on the main thread, by identifier.
 	build []func() (string, objc.ID)
 	items map[string]objc.ID
+	// controls are the segmented controls of the items that show their segments' words, by id.
+	controls map[string]objc.ID
 	// owner is the Objective-C object that is the toolbar's delegate and its items' target.
 	owner objc.ID
 	// panes are the items of a settings window's toolbar, one of them selected; native is the
@@ -36,7 +38,7 @@ const (
 )
 
 func NewToolbarImpl(window int, clicked func(string, int)) Toolbar {
-	return &toolbar{window: objc.ID(uintptr(window)), clicked: clicked, items: map[string]objc.ID{}}
+	return &toolbar{window: objc.ID(uintptr(window)), clicked: clicked, items: map[string]objc.ID{}, controls: map[string]objc.ID{}}
 }
 
 // AddToggleImpl adds a group of one button that is selected or not: a glass button that shows
@@ -71,6 +73,31 @@ func AddSegmentsImpl(bar Toolbar, id string, label string, symbols []string, lab
 			send(send(subitems, "objectAtIndex:", uint(index)), "setToolTip:", str(labels[index]))
 		}
 		return id, retain(group)
+	})
+}
+
+// AddLabelledSegmentsImpl adds an item whose view is an NSSegmentedControl, each segment its
+// symbol and its words, one of them selected. The control is known by its identifier, the item's.
+func AddLabelledSegmentsImpl(bar Toolbar, id string, label string, symbols []string, labels []string) {
+	bar.order = append(bar.order, id)
+	bar.build = append(bar.build, func() (string, objc.ID) {
+		names := make([]objc.ID, len(labels))
+		for index, words := range labels {
+			names[index] = str(words)
+		}
+		control := send(class("NSSegmentedControl"), "segmentedControlWithLabels:trackingMode:target:action:",
+			array(names...), 0, bar.owner, sel("choseSegment:")) // NSSegmentSwitchTrackingSelectOne
+		send(control, "setIdentifier:", str(id))
+		for index, symbol := range symbols {
+			send(control, "setImage:forSegment:", symbolImage(symbol, labels[index]), index)
+			send(control, "setToolTip:forSegment:", str(labels[index]), index)
+		}
+		send(control, "setSelectedSegment:", 0)
+		item := send(send(class("NSToolbarItem"), "alloc"), "initWithItemIdentifier:", str(id))
+		send(item, "setView:", retain(control))
+		send(item, "setLabel:", str(label))
+		bar.controls[id] = control
+		return id, item
 	})
 }
 
@@ -157,8 +184,25 @@ func SetToggledImpl(bar Toolbar, id string, on bool) {
 
 func SetSelectedSegmentImpl(bar Toolbar, id string, index int) {
 	onMainThread(func() {
-		if item, found := bar.items[id]; found {
+		if control, found := bar.controls[id]; found {
+			send(control, "setSelectedSegment:", index)
+		} else if item, found := bar.items[id]; found {
 			send(item, "setSelectedIndex:", index)
+		}
+	})
+}
+
+func SetSegmentToolTipImpl(bar Toolbar, id string, index int, toolTip string) {
+	onMainThread(func() {
+		if control, found := bar.controls[id]; found {
+			if index >= 0 && index < objc.Send[int](control, sel("segmentCount")) {
+				send(control, "setToolTip:forSegment:", str(toolTip), index)
+			}
+		} else if item, found := bar.items[id]; found {
+			subitems := send(item, "subitems")
+			if index >= 0 && index < objc.Send[int](subitems, sel("count")) {
+				send(send(subitems, "objectAtIndex:", uint(index)), "setToolTip:", str(toolTip))
+			}
 		}
 	})
 }
@@ -242,6 +286,15 @@ func toolbarOwnerClass() objc.ID {
 					return 0
 				}
 				return bar.items[goString(identifier)]
+			}},
+			method{"choseSegment:", func(self objc.ID, _ objc.SEL, sender objc.ID) {
+				bar, ok := ownerOf(self)
+				if !ok {
+					return
+				}
+				id := goString(send(sender, "identifier"))
+				index := objc.Send[int](sender, sel("selectedSegment"))
+				go eventloop.Turn(func() { bar.clicked(id, index) })
 			}},
 			method{"chose:", func(self objc.ID, _ objc.SEL, sender objc.ID) {
 				bar, ok := ownerOf(self)

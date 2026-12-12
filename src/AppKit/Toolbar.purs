@@ -1,5 +1,6 @@
 -- | A native toolbar for a window, unified with its title bar as in macOS 26, its items Liquid
--- | Glass buttons with SF Symbols: toggles, a segmented control, and space between them.
+-- | Glass buttons with SF Symbols: toggles, segmented controls (symbols only, or symbols with
+-- | their words), and space between them.
 -- |
 -- |     toolbar <- showToolbar window
 -- |       [ Toggle { id: ItemId "sidebar", symbol: SymbolName "sidebar.left", label: ItemLabel "Sidebar", toolTip: ToolTip "Show or hide the sidebar" }
@@ -28,6 +29,7 @@ module AppKit.Toolbar
   , showToolbar
   , setToggled
   , setSelectedSegment
+  , setSegmentToolTip
   , setPresence
   , clickedOn
   , Pane
@@ -98,6 +100,9 @@ data Item
   = Toggle { id :: ItemId, symbol :: SymbolName, label :: ItemLabel, toolTip :: ToolTip }
   -- | Buttons side by side of which one is chosen: a mode.
   | Segments { id :: ItemId, label :: ItemLabel, segments :: Array Segment }
+  -- | An NSSegmentedControl whose segments show their words beside their symbols, one of them
+  -- | chosen: a switch that has to say what it switches between.
+  | LabelledSegments { id :: ItemId, label :: ItemLabel, segments :: Array Segment }
   -- | Room that grows with the window: what comes after it is on the right.
   | FlexibleSpace
   -- | AppKit's own sidebar button, which collapses and brings back the sidebar of the window's
@@ -159,6 +164,7 @@ showToolbar window items whenClicked = do
   addItem toolbar = case _ of
     Toggle toggle -> addToggleImpl toolbar (un ItemId toggle.id) (un SymbolName toggle.symbol) (un ItemLabel toggle.label) (un ToolTip toggle.toolTip)
     Segments control -> addSegmentsImpl toolbar (un ItemId control.id) (un ItemLabel control.label) (control.segments <#> _.symbol >>> un SymbolName) (control.segments <#> _.label >>> un ItemLabel)
+    LabelledSegments control -> addLabelledSegmentsImpl toolbar (un ItemId control.id) (un ItemLabel control.label) (control.segments <#> _.symbol >>> un SymbolName) (control.segments <#> _.label >>> un ItemLabel)
     FlexibleSpace -> addSystemItemImpl toolbar "NSToolbarFlexibleSpaceItemIdentifier"
     SidebarToggle -> addSystemItemImpl toolbar "NSToolbarToggleSidebarItemIdentifier"
     SidebarTrackingSeparator -> addSystemItemImpl toolbar "NSToolbarSidebarTrackingSeparatorItemIdentifier"
@@ -168,6 +174,7 @@ showToolbar window items whenClicked = do
 foreign import newToolbarImpl :: Int -> EffectFn2 String Int Unit -> Effect Toolbar
 foreign import addToggleImpl :: Toolbar -> String -> String -> String -> String -> Effect Unit
 foreign import addSegmentsImpl :: Toolbar -> String -> String -> Array String -> Array String -> Effect Unit
+foreign import addLabelledSegmentsImpl :: Toolbar -> String -> String -> Array String -> Array String -> Effect Unit
 -- | One of AppKit's own items, by the name of the constant that is its identifier.
 foreign import addSystemItemImpl :: Toolbar -> String -> Effect Unit
 foreign import attachImpl :: Toolbar -> Effect Unit
@@ -179,8 +186,10 @@ clickedOn items id index = Array.findMap meant items
   where
   meant = case _ of
     Toggle toggle | toggle.id == id -> Just (ToggleClicked id)
-    Segments control | control.id == id && index >= SegmentIndex 0 && un SegmentIndex index < Array.length control.segments -> Just (SegmentChosen id index)
+    Segments control | control.id == id && within control.segments -> Just (SegmentChosen id index)
+    LabelledSegments control | control.id == id && within control.segments -> Just (SegmentChosen id index)
     _ -> Nothing
+  within segments = index >= SegmentIndex 0 && un SegmentIndex index < Array.length segments
 
 -- | Shows the toggle on or off.
 setToggled :: Toolbar -> ItemId -> Toggled -> Effect Unit
@@ -193,6 +202,13 @@ setSelectedSegment :: Toolbar -> ItemId -> SegmentIndex -> Effect Unit
 setSelectedSegment toolbar id index = setSelectedSegmentImpl toolbar (un ItemId id) (un SegmentIndex index)
 
 foreign import setSelectedSegmentImpl :: Toolbar -> String -> Int -> Effect Unit
+
+-- | What a segment says when the pointer rests on it, in place of its words: what a click on it
+-- | will do, say, while that differs from its words.
+setSegmentToolTip :: Toolbar -> ItemId -> SegmentIndex -> ToolTip -> Effect Unit
+setSegmentToolTip toolbar id index toolTip = setSegmentToolTipImpl toolbar (un ItemId id) (un SegmentIndex index) (un ToolTip toolTip)
+
+foreign import setSegmentToolTipImpl :: Toolbar -> String -> Int -> String -> Effect Unit
 
 -- | Puts the item on the toolbar or takes it away; before macOS 15, an item that is away is
 -- | greyed out instead.
