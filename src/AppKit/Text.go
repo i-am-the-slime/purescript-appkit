@@ -207,7 +207,13 @@ func NewTextEditorImpl(text string, placeholder string, width int, minLines int,
 	made := objc.ID(0)
 	onMainThread(func() {
 		made = newTextField(placeholder, text, width, &messageField{least: max(1, minLines), lines: max(1, minLines, maxLines), resized: resized, writing: true, changed: changed, ended: ended})
-		send(made, "setBorderType:", 2) // NSBezelBorder
+		// No bezel: a quiet rounded fill, as Notes and System Settings draw their text areas.
+		send(made, "setWantsLayer:", true)
+		layer := send(made, "layer")
+		send(layer, "setCornerRadius:", 6.0)
+		send(layer, "setMasksToBounds:", true)
+		fill := send(class("NSColor"), "quaternarySystemFillColor")
+		send(layer, "setBackgroundColor:", send(fill, "CGColor"))
 	})
 	return int(uintptr(made))
 }
