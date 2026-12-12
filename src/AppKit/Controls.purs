@@ -1,5 +1,5 @@
 -- | AppKit's own controls for a form, as macOS's settings windows have them: a pop-up menu
--- | (NSPopUpButton), segments side by side (NSSegmentedControl), a field to type in
+-- | (NSPopUpButton), one of fonts each shown in itself, segments side by side (NSSegmentedControl), a field to type in
 -- | (NSTextField), words (a label), and the form that holds them (NSGridView), its labels on the
 -- | left, right-aligned, its controls on the right, in the system font with AppKit's spacing.
 -- | Besides, for an inspector's rows: a switch (NSSwitch), a title renamed in place, and a small
@@ -24,6 +24,10 @@ module AppKit.Controls
   , FieldText(..)
   , Choice
   , popUpButton
+  , FontFamily(..)
+  , FontChoice
+  , fontPopUpButton
+  , installedFontFamilies
   , segmentedControl
   , textField
   , label
@@ -86,6 +90,32 @@ popUpButton { choices, chosen } whenChosen =
   newPopUpButtonImpl (choices <#> _.caption >>> un Caption) (choices <#> _.toolTip >>> un ToolTip) (indexOrNone chosen) (whenChosen <<< ChoiceIndex) <#> ViewAddress
 
 foreign import newPopUpButtonImpl :: Array String -> Array String -> Int -> (Int -> Effect Unit) -> Effect Int
+
+-- | A font family installed on the Mac, by its name: `Avenir Next`.
+newtype FontFamily = FontFamily String
+
+derive instance Newtype FontFamily _
+derive newtype instance Eq FontFamily
+derive newtype instance Ord FontFamily
+derive newtype instance Show FontFamily
+
+-- | A font pop-up's choice: its words, and the family they are shown in (the system's font for
+-- | none, or for a family of symbols, which would show no words).
+type FontChoice = { caption :: Caption, shownIn :: Maybe FontFamily }
+
+-- | A pop-up menu of fonts, each choice shown in its own family at the menu's size, the chosen one
+-- | showing (or none yet). Choosing one shows it at once and calls back with it.
+fontPopUpButton :: { choices :: Array FontChoice, chosen :: Maybe ChoiceIndex } -> (ChoiceIndex -> Effect Unit) -> Effect ViewAddress
+fontPopUpButton { choices, chosen } whenChosen =
+  newFontPopUpButtonImpl (choices <#> _.caption >>> un Caption) (choices <#> _.shownIn >>> maybe "" (un FontFamily)) (indexOrNone chosen) (whenChosen <<< ChoiceIndex) <#> ViewAddress
+
+foreign import newFontPopUpButtonImpl :: Array String -> Array String -> Int -> (Int -> Effect Unit) -> Effect Int
+
+-- | Every font family installed on the Mac, as NSFontManager knows them, in its order.
+installedFontFamilies :: Effect (Array FontFamily)
+installedFontFamilies = installedFontFamiliesImpl <#> map FontFamily
+
+foreign import installedFontFamiliesImpl :: Effect (Array String)
 
 -- | The choices side by side, one of them chosen (or none yet). Choosing one shows it at once and
 -- | calls back with it.

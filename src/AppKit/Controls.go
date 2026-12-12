@@ -37,6 +37,60 @@ func NewPopUpButtonImpl(titles []string, toolTips []string, chosen int, whenChos
 	return int(uintptr(made))
 }
 
+// NewFontPopUpButtonImpl is a pop-up menu of the titles like NewPopUpButtonImpl, each shown in
+// the family beside it at the menu's size: in the system font for "", a family that isn't there,
+// or one of symbols (Webdings, Zapf Dingbats …), whose letters would show no words.
+func NewFontPopUpButtonImpl(titles []string, families []string, chosen int, whenChosen func(int)) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", rect{}, false)
+		menu := send(made, "menu")
+		size := objc.Send[float64](send(made, "font"), sel("pointSize"))
+		fonts := send(class("NSFontManager"), "sharedFontManager")
+		for index, title := range titles {
+			item := send(menu, "addItemWithTitle:action:keyEquivalent:", str(title), objc.SEL(0), str(""))
+			if index >= len(families) || families[index] == "" {
+				continue
+			}
+			font := send(fonts, "fontWithFamily:traits:weight:size:", str(families[index]), uint(0), 5, size)
+			if font == 0 || ofSymbols(font) {
+				continue
+			}
+			attributes := send(class("NSDictionary"), "dictionaryWithObject:forKey:", font, str("NSFont"))
+			shown := send(send(send(class("NSAttributedString"), "alloc"), "initWithString:attributes:", str(title), attributes), "autorelease")
+			send(item, "setAttributedTitle:", shown)
+		}
+		send(made, "selectItemAtIndex:", chosen)
+		atLeastWide(made)
+		whenActed(made, func(sender objc.ID) {
+			index := objc.Send[int](sender, sel("indexOfSelectedItem"))
+			if index >= 0 {
+				go eventloop.Turn(func() { whenChosen(index) })
+			}
+		})
+	})
+	return int(uintptr(made))
+}
+
+// ofSymbols is whether the font's family class is symbols (NSFontDescriptorClassSymbolic).
+func ofSymbols(font objc.ID) bool {
+	traits := objc.Send[uint32](send(font, "fontDescriptor"), sel("symbolicTraits"))
+	return traits&0xF0000000 == 12<<28
+}
+
+// InstalledFontFamiliesImpl is every font family installed on the Mac, as NSFontManager lists them.
+func InstalledFontFamiliesImpl() []string {
+	families := []string{}
+	onMainThread(func() {
+		listed := send(send(class("NSFontManager"), "sharedFontManager"), "availableFontFamilies")
+		count := objc.Send[uint](listed, sel("count"))
+		for index := uint(0); index < count; index++ {
+			families = append(families, goString(send(listed, "objectAtIndex:", index)))
+		}
+	})
+	return families
+}
+
 // NewSegmentedControlImpl is the labels side by side, one of them selected (none for -1).
 func NewSegmentedControlImpl(labels []string, toolTips []string, chosen int, whenChosen func(int)) int {
 	made := objc.ID(0)
