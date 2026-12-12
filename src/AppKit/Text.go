@@ -214,6 +214,9 @@ func NewTextEditorImpl(text string, placeholder string, width int, minLines int,
 		send(layer, "setMasksToBounds:", true)
 		fill := send(class("NSColor"), "quaternarySystemFillColor")
 		send(layer, "setBackgroundColor:", send(fill, "CGColor"))
+		// A hairline all round, so a filled-in field still reads as something to write in.
+		send(layer, "setBorderWidth:", 1.0)
+		send(layer, "setBorderColor:", send(send(class("NSColor"), "separatorColor"), "CGColor"))
 	})
 	return int(uintptr(made))
 }
