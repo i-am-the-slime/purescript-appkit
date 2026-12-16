@@ -67,6 +67,8 @@ const (
 	barHeight  = 36
 	buttonSize = 28
 	barInset   = 12
+	// The room above and below the field over the bar.
+	fieldSpacing = 6
 )
 
 // Key events and the modifier keys, as NSEvent counts them.
@@ -77,7 +79,8 @@ const (
 )
 
 // SplitWindowImpl puts the window's content view, as it is, into the split view's content pane and
-// the sidebar beside it, with the buttons in a bar along the sidebar's bottom, and the inspector
+// the sidebar beside it, with the buttons in a bar along the sidebar's bottom and the field (0 for
+// none) across the sidebar right above them, and the inspector
 // (0 for none) on the right. The window keeps its frame. AppKit remembers the sidebar's and the
 // inspector's widths and whether they are collapsed under the name; the first time, with nothing
 // remembered, the sidebar starts at its initial width and the inspector collapsed, at its own.
@@ -85,7 +88,7 @@ const (
 // Under the sidebar (macOS 26 on), the content spans the whole window and the sidebar and the
 // inspector lie over it in their glass; the content keeps its size while they slide, only its
 // safe area changes.
-func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, minimumWidth int, initialWidth int, maximumWidth int, underSidebar bool, inspector int, inspectorMinimum int, inspectorInitial int, inspectorMaximum int) SplitView {
+func SplitWindowImpl(window int, sidebar int, field int, buttons []int, autosave string, minimumWidth int, initialWidth int, maximumWidth int, underSidebar bool, inspector int, inspectorMinimum int, inspectorInitial int, inspectorMaximum int) SplitView {
 	made := &splitView{window: objc.ID(uintptr(window)), keys: map[string]func(){}}
 	onMainThread(func() {
 		// Asked first: laying the split out below writes widths under the name already.
@@ -103,7 +106,7 @@ func SplitWindowImpl(window int, sidebar int, buttons []int, autosave string, mi
 		send(contentController, "setView:", content)
 
 		sidebarController := send(send(class("NSViewController"), "alloc"), "init")
-		send(sidebarController, "setView:", sidebarWith(objc.ID(uintptr(sidebar)), buttons, float64(initialWidth), bounds.Size.Height))
+		send(sidebarController, "setView:", sidebarWith(objc.ID(uintptr(sidebar)), objc.ID(uintptr(field)), buttons, float64(initialWidth), bounds.Size.Height))
 
 		made.controller = send(send(splitControllerClass(), "alloc"), "init")
 		splits.Store(made.controller, made)
@@ -184,15 +187,29 @@ func remembered(autosave string) int {
 	return int(objc.Send[uint](frames, sel("count")))
 }
 
-// sidebarWith is the sidebar's view: what it shows above, the buttons in a bar below.
-func sidebarWith(shown objc.ID, buttons []int, width float64, height float64) objc.ID {
+// sidebarWith is the sidebar's view: what it shows above, the field across it below that (none for
+// 0), as high as it wants to be and as wide as the sidebar within the bar's insets, and the buttons
+// in a bar at the bottom.
+func sidebarWith(shown objc.ID, field objc.ID, buttons []int, width float64, height float64) objc.ID {
 	holder := send(send(class("NSView"), "alloc"), "initWithFrame:", rect{Size: size{Width: width, Height: height}})
 	bar := 0.0
 	if len(buttons) > 0 {
 		bar = barHeight
 	}
+	below := bar
+	if field != 0 {
+		fieldHeight := objc.Send[size](field, sel("fittingSize")).Height
+		if fieldHeight <= 0 {
+			fieldHeight = 22
+		}
+		send(field, "removeFromSuperview")
+		send(field, "setFrame:", rect{Origin: point{X: barInset, Y: bar + fieldSpacing}, Size: size{Width: width - 2*barInset, Height: fieldHeight}})
+		send(field, "setAutoresizingMask:", uint(widthSizable|maxYMargin))
+		send(holder, "addSubview:", field)
+		below = bar + fieldHeight + 2*fieldSpacing
+	}
 	send(shown, "removeFromSuperview")
-	send(shown, "setFrame:", rect{Origin: point{Y: bar}, Size: size{Width: width, Height: height - bar}})
+	send(shown, "setFrame:", rect{Origin: point{Y: below}, Size: size{Width: width, Height: height - below}})
 	send(shown, "setAutoresizingMask:", uint(widthSizable|heightSizable))
 	send(holder, "addSubview:", shown)
 	for index, address := range buttons {
@@ -341,6 +358,14 @@ func ToggleSidebarOnCommandKeyImpl(split SplitView, key string) {
 func ToggleInspectorOnCommandKeyImpl(split SplitView, key string) {
 	onMainThread(func() {
 		split.onCommandKey(key, func() { toggleInspector(split) })
+	})
+}
+
+// OnCommandKeyImpl does what is asked on ⌘ and the key from now on, wherever the keyboard is in
+// the window, as ToggleSidebarOnCommandKeyImpl toggles the sidebar.
+func OnCommandKeyImpl(split SplitView, key string, action func()) {
+	onMainThread(func() {
+		split.onCommandKey(key, func() { go eventloop.Turn(action) })
 	})
 }
 

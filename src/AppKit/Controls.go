@@ -136,6 +136,31 @@ func NewTextFieldImpl(text string, placeholder string, whenEntered func(string))
 	return int(uintptr(made))
 }
 
+// NewSendingFieldImpl is a field for one line to send, in a rounded bezel: only ↵ calls back with what
+// is typed; leaving the field keeps it there unsent.
+func NewSendingFieldImpl(placeholder string, whenSent func(string)) int {
+	made := objc.ID(0)
+	onMainThread(func() {
+		made = send(send(class("NSTextField"), "textFieldWithString:", str("")), "retain")
+		send(made, "setPlaceholderString:", str(placeholder))
+		send(made, "setBezelStyle:", 1) // NSTextFieldRoundedBezel
+		send(send(made, "cell"), "setSendsActionOnEndEditing:", false)
+		send(send(made, "cell"), "setScrollable:", true)
+		whenActed(made, func(sender objc.ID) {
+			typed := goString(send(sender, "stringValue"))
+			go eventloop.Turn(func() { whenSent(typed) })
+		})
+	})
+	return int(uintptr(made))
+}
+
+// SetFieldTextImpl writes the text into a field (a text, title or sending field), unannounced.
+func SetFieldTextImpl(view int, text string) {
+	onMainThread(func() {
+		send(objc.ID(uintptr(view)), "setStringValue:", str(text))
+	})
+}
+
 // NewLabelImpl is words Mark can select but not change; secondary ones are small, in the
 // secondary label colour, and wrap.
 func NewLabelImpl(text string, secondary bool) int {

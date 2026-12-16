@@ -7,9 +7,10 @@
 -- | `toggleInspector`, or by a shortcut; AppKit remembers their widths and whether they were
 -- | collapsed, and says where they go (`whenSidebarMoves`, `whenInspectorMoves`).
 -- |
--- |     split <- splitWindow window { sidebar: outlineScrollView outline, bottomBar: [ plus ], autosaveName: AutosaveName "documents", width: { minimum: 200, initial: 240, maximum: 400 }, content: UnderTheSidebar, inspector: Just { view: pane, width: { minimum: 260, initial: 320, maximum: 440 } } }
+-- |     split <- splitWindow window { sidebar: outlineScrollView outline, bottomField: Just ask, bottomBar: [ plus ], autosaveName: AutosaveName "documents", width: { minimum: 200, initial: 240, maximum: 400 }, content: UnderTheSidebar, inspector: Just { view: pane, width: { minimum: 260, initial: 320, maximum: 440 } } }
 -- |     toggleSidebarOnCommandKey split (Key "\\")
 -- |     toggleInspectorOnCommandKey split (Key ".")
+-- |     onCommandKey split (Key "l") (giveKeyboard ask)
 -- |     whenSidebarMoves split \place motion -> keepClearOf place motion
 -- |
 -- | Every call runs on the main thread, as AppKit wants, from wherever it is made.
@@ -29,6 +30,7 @@ module AppKit.SplitView
   , whenInspectorMoves
   , toggleInspector
   , toggleInspectorOnCommandKey
+  , onCommandKey
   ) where
 
 import Prelude
@@ -102,23 +104,24 @@ derive newtype instance Show Seconds
 
 -- | Makes the window's content the split view's content pane, as it is, beside the sidebar or
 -- | under it (and under the inspector), and puts the buttons in a bar along the sidebar's bottom
--- | (`AppKit.Button`). The window keeps its frame. The sidebar's and the inspector's widths and
--- | whether they were collapsed are remembered under the name: the next start shows them as they
--- | were left; the first start shows the sidebar at its initial width (kept between the minimum
--- | and the maximum), which Mark can drag between the two, and the inspector collapsed, at its
--- | initial width once it comes.
+-- | (`AppKit.Button`), and the field, if any, across the sidebar right above them
+-- | (`AppKit.Controls.sendingField`). The window keeps its frame. The sidebar's and the
+-- | inspector's widths and whether they were collapsed are remembered under the name: the next
+-- | start shows them as they were left; the first start shows the sidebar at its initial width
+-- | (kept between the minimum and the maximum), which Mark can drag between the two, and the
+-- | inspector collapsed, at its initial width once it comes.
 splitWindow
   :: WindowAddress
-  -> { sidebar :: ViewAddress, bottomBar :: Array ViewAddress, autosaveName :: AutosaveName, width :: SidebarWidth, content :: ContentPlacement, inspector :: Maybe Inspector }
+  -> { sidebar :: ViewAddress, bottomField :: Maybe ViewAddress, bottomBar :: Array ViewAddress, autosaveName :: AutosaveName, width :: SidebarWidth, content :: ContentPlacement, inspector :: Maybe Inspector }
   -> Effect SplitView
-splitWindow window { sidebar, bottomBar, autosaveName, width, content, inspector } =
-  splitWindowImpl (un WindowAddress window) (un ViewAddress sidebar) (bottomBar <#> un ViewAddress) (un AutosaveName autosaveName) width.minimum (clamp width.minimum width.maximum width.initial) width.maximum (content == UnderTheSidebar)
+splitWindow window { sidebar, bottomField, bottomBar, autosaveName, width, content, inspector } =
+  splitWindowImpl (un WindowAddress window) (un ViewAddress sidebar) (maybe 0 (un ViewAddress) bottomField) (bottomBar <#> un ViewAddress) (un AutosaveName autosaveName) width.minimum (clamp width.minimum width.maximum width.initial) width.maximum (content == UnderTheSidebar)
     inspectorView inspectorWidth.minimum (clamp inspectorWidth.minimum inspectorWidth.maximum inspectorWidth.initial) inspectorWidth.maximum
   where
   inspectorView = maybe 0 (_.view >>> un ViewAddress) inspector
   inspectorWidth = maybe { minimum: 0, initial: 0, maximum: 0 } _.width inspector
 
-foreign import splitWindowImpl :: Int -> Int -> Array Int -> String -> Int -> Int -> Int -> Boolean -> Int -> Int -> Int -> Int -> Effect SplitView
+foreign import splitWindowImpl :: Int -> Int -> Int -> Array Int -> String -> Int -> Int -> Int -> Boolean -> Int -> Int -> Int -> Int -> Effect SplitView
 
 -- | Tells where the sidebar is, right away, and then wherever it goes and how: sliding when it is
 -- | toggled (told as it starts, with how long it takes), at once when its edge is dragged or the
@@ -160,6 +163,14 @@ toggleInspectorOnCommandKey :: SplitView -> Key -> Effect Unit
 toggleInspectorOnCommandKey split key = toggleInspectorOnCommandKeyImpl split (un Key key)
 
 foreign import toggleInspectorOnCommandKeyImpl :: SplitView -> String -> Effect Unit
+
+-- | ⌘ and the key do what is asked wherever the keyboard is in the window (give a field the
+-- | keyboard, say), as `toggleSidebarOnCommandKey` toggles the sidebar; what has the keyboard
+-- | doesn't hear it then.
+onCommandKey :: SplitView -> Key -> Effect Unit -> Effect Unit
+onCommandKey split key action = onCommandKeyImpl split (un Key key) action
+
+foreign import onCommandKeyImpl :: SplitView -> String -> Effect Unit -> Effect Unit
 
 toldWhere :: (SidebarPlace -> SidebarMotion -> Effect Unit) -> Boolean -> Number -> Number -> Effect Unit
 toldWhere moved shown width seconds = moved (if shown then SidebarShown width else SidebarCollapsed) (if seconds > 0.0 then SlidingFor (Seconds seconds) else AtOnce)

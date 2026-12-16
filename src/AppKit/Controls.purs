@@ -3,10 +3,11 @@
 -- | (NSTextField), words (a label), and the form that holds them (NSGridView), its labels on the
 -- | left, right-aligned, its controls on the right, in the system font with AppKit's spacing.
 -- | Besides, for an inspector's rows: a switch (NSSwitch), a title renamed in place, and a small
--- | ring that fills as time passes.
+-- | ring that fills as time passes; and a field to send a line from, as a sidebar's chat has.
 -- |
 -- |     on <- switchControl { on: true, toolTip: ToolTip "On" } \now -> log (show now)
 -- |     name <- titleField { text: FieldText "Roter Faden", placeholder: Placeholder "Name" } \(FieldText typed) -> log typed
+-- |     ask <- sendingField { placeholder: Placeholder "Tell the agent…" } \(FieldText typed) -> log typed
 -- |     ring <- progressRing (ToolTip "Runs in 40 s")
 -- |     setRing ring (FillingFor 40.0)
 -- |
@@ -30,6 +31,8 @@ module AppKit.Controls
   , installedFontFamilies
   , segmentedControl
   , textField
+  , sendingField
+  , setFieldText
   , label
   , secondaryLabel
   , FormRow(..)
@@ -132,6 +135,21 @@ textField { text, placeholder } whenEntered =
   newTextFieldImpl (un FieldText text) (un Placeholder placeholder) (whenEntered <<< FieldText) <#> ViewAddress
 
 foreign import newTextFieldImpl :: String -> String -> (String -> Effect Unit) -> Effect Int
+
+-- | A field for one line to send, as a chat's is, in a rounded bezel: ↵ hands what is typed to
+-- | the callback (emptying the field is the caller's, with `setFieldText`); leaving the field
+-- | sends nothing and keeps what is typed.
+sendingField :: { placeholder :: Placeholder } -> (FieldText -> Effect Unit) -> Effect ViewAddress
+sendingField { placeholder } whenSent =
+  newSendingFieldImpl (un Placeholder placeholder) (whenSent <<< FieldText) <#> ViewAddress
+
+foreign import newSendingFieldImpl :: String -> (String -> Effect Unit) -> Effect Int
+
+-- | Writes the text into a text, title or sending field; it isn't told as typed.
+setFieldText :: ViewAddress -> FieldText -> Effect Unit
+setFieldText field text = setFieldTextImpl (un ViewAddress field) (un FieldText text)
+
+foreign import setFieldTextImpl :: Int -> String -> Effect Unit
 
 -- | Words in the system font that Mark can select and copy but not change.
 label :: Caption -> Effect ViewAddress

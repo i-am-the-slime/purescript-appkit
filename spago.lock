@@ -8,6 +8,7 @@
             "arrays",
             "effect",
             "foldable-traversable",
+            "go-bytes",
             "go-os",
             "maybe",
             "newtype",
@@ -619,6 +620,11 @@
       }
     },
     "extra_packages": {
+      "go-bytes": {
+        "git": "https://github.com/i-am-the-slime/purescript-go.git",
+        "ref": "14c2061ab0f8ce5a8a4a95b42b44694d50190bbc",
+        "subdir": "packages/go-bytes"
+      },
       "go-io": {
         "git": "https://github.com/i-am-the-slime/purescript-go.git",
         "ref": "14c2061ab0f8ce5a8a4a95b42b44694d50190bbc",
@@ -882,7 +888,7 @@
     "go-bytes": {
       "type": "git",
       "url": "https://github.com/i-am-the-slime/purescript-go.git",
-      "rev": "b587bf79bd8b0d4a1661691afbbf38a4ee1d0500",
+      "rev": "14c2061ab0f8ce5a8a4a95b42b44694d50190bbc",
       "subdir": "packages/go-bytes",
       "dependencies": [
         "newtype",
